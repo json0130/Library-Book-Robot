@@ -7,6 +7,35 @@ green = middle, red = loud; the colours fade out away from the places where the 
 Nothing here starts by itself. The steps that make the robot drive are marked **DRIVES**: do them only with the area clear and someone at
 the power switch.
 
+## One microphone on the Jetson (from 2026-11-27)
+
+The TurtleBot has no microphone any more: the one USB microphone (MV_USB_MIC) is plugged into the Jetson and does both jobs. This is
+`noise.source: mic` in config/zones.yaml; the steps further down (the Dell's noise logger, its two mics) are kept for `source: base`.
+
+- **No switching.** PipeWire lets two programs record one microphone at once: the noise meter (robot/perception/mic_noise.py) records all
+  the time, and the listener opens its own recording when Talk is pressed. The meter only decides which readings are the room's.
+- **Not the room** (marked `robot_noise`, ignored by the zone, not logged): while Stuart speaks (the speaker is next to the mic), while the
+  listener records (a visitor talking *to* the robot), while the base moves or turns, or drives to a goal, and for 1 s after each.
+- **A reading** every 0.5 s: the loudest 50 ms of it, as the Dell's logger measured when this microphone was calibrated there, plus the
+  calibration: dB = dBFS + 97.25 (`noise.mic.offset_db`, from the 2026-11-18 survey log, where sound_dB - dBFS = 97.2 to 97.3).
+  A copy of the Dell's `~/noise_calibration.json` saved as `data/noise/mic_calibration.json` wins over that number.
+- **The gain must stay where it was calibrated:** `Mic Capture Volume` 1998 of 3996 (50 %), which PipeWire shows as 74 % / -7.80 dB. The
+  robot checks it at start and says so if it differs; set it back with `pactl set-source-volume <mic> -7.8dB`. Do not move the mic's
+  volume slider in the desktop's sound settings.
+- **Check it against a phone sound meter** (nothing is logged): `python -m robot.perception.mic_noise --seconds 10`. The two should agree
+  within a few dB.
+- **The log:** every room reading taken while the real base is localised (pose less than 6 s old) is appended to
+  `run_data/noise_log_jetson.csv`, in the Dell logger's format. It is never overwritten. With `--base fake` or no base, nothing is logged
+  (a pretend position would put the room's noise at made-up places): the noise still decides the zone.
+- **The sound map updates itself:** while new rows come in, the robot rebuilds `data/noise/noise_grid.json` every 60 s (`map_every_s`)
+  from `noise.mic.map_logs`: the 2026-11-18 survey (turned onto the map with `odom_to_map` and cut at `until_s`, which reproduces that day's
+  map exactly) plus the Jetson's log. The page picks it up within 5 s. The map that was there first is kept once as
+  `data/noise/noise_grid.before_mic.json`. By hand, the same: `python tools/noise_map.py run_data/noise_log_jetson.csv --min-n 3 --floor 49.3`.
+- **To measure a place on purpose:** with the robot running (`scripts/start_demo.sh --base turtlebot`), send it there from the operator
+  page (Go, DRIVES) and let it stand 10 s or more with nobody talking to it. `tools/sound_survey.py run` (step 5) does **not** record
+  with this microphone yet: it is a separate program and the meter runs inside the robot's.
+- The Dell's noise logger is not needed (with no mic it only says "USB mic not found"); its readings would be ignored anyway.
+
 ## What was found on 2026-11-17 (before you start)
 
 - **The two USB microphones are not plugged in** (`arecord -l` on the Dell lists only the camera's and the laptop's). The noise logger therefore

@@ -226,10 +226,12 @@ class ZoneResolverTest(unittest.TestCase):
         self.assertEqual(z.decide().zone, "quiet")
 
 
-def zone_app(**zones):
+def zone_app(source="base", **zones):
+    """source: whose noise readings count (config/zones.yaml noise.source). These tests send the base's readings by default."""
     logging.disable(logging.INFO)
     cfg = load_config()
     cfg.zones.update(zones)
+    cfg.zones.setdefault("noise", {})["source"] = source
     cfg.robot.setdefault("books", {})["online_fallback"] = False
     cfg.robot.setdefault("screen", {})["greeting_hold_s"] = 0
     app = build_app(cfg, fake_drivers(), face=FaceDisplay(enabled=False), log_sessions=False, persist_storage=False, link=StubLink())

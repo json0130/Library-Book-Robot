@@ -389,7 +389,7 @@ async def run_sim(cfg: Config, stdin: TextIO = sys.stdin, out: TextIO = sys.stdo
         speech = Speech.from_config(cfg)
     assistant = build_assistant(cfg) if use_llm else None
     speaker = cfg.robot.get("devices", {}).get("speaker") or "default"
-    counter = window = counter_task = watch_task = ticker = link_task = feed_task = map_task = state_task = warm_task = reader_task = fake_base = app = None
+    counter = window = counter_task = watch_task = ticker = link_task = feed_task = map_task = state_task = warm_task = reader_task = noise_map_task = fake_base = app = None
     try:
         link = None
         if base == "sim":
@@ -415,6 +415,10 @@ async def run_sim(cfg: Config, stdin: TextIO = sys.stdin, out: TextIO = sys.stdo
         if speak and speech is not None:                     # push-to-talk: the Talk button / `listen`; needs the real speaker driver's mic
             from robot.perception.listener import Listener
             app.listener = Listener.from_config(cfg, drivers.audio, speech, app.bus, status=app.mic_status, say=lambda t: sim.say(t))
+        if speak:                                            # the room's noise from the same microphone (config/zones.yaml noise.source: mic)
+            from robot.perception.mic_noise import start_mic_noise
+            _, noise_map_task = start_mic_noise(app, drivers.audio, asyncio.get_running_loop(), say=sim.say,
+                                                real_base=base == "turtlebot")
         sim.guide = None                                     # the guided scenario test (robot/scenarios/live.py), if any
         sim.say("Robot simulator. Type help for commands, quit to exit.")
         if initial_zone:
@@ -549,9 +553,12 @@ async def run_sim(cfg: Config, stdin: TextIO = sys.stdin, out: TextIO = sys.stdo
             await sim.settle(settle_s)
         return 0
     finally:
-        for task in (counter_task, watch_task, reader_task, ticker, link_task, feed_task, map_task, state_task, warm_task, locals().get("guide_task")):
+        for task in (counter_task, watch_task, reader_task, ticker, link_task, feed_task, map_task, state_task, warm_task, noise_map_task,
+                     locals().get("guide_task")):
             if task is not None:
                 task.cancel()
+        if app is not None and app.mic_noise is not None:
+            app.mic_noise.stop()
         if app is not None:
             await app.stop_link()
         if recorder is not None:

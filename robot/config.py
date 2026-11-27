@@ -92,6 +92,13 @@ NOISE_DEFAULTS = {                  # config/zones.yaml `noise:`; the instantane
     "to_quiet_below_db": 48.0,      # ...and below this as quiet again; in between the last answer stands
     "uncalibrated": "ignore",       # readings with calibrated=false: ignore | raw (compare with raw_thresholds, in dBFS)
     "raw_thresholds": {"to_common_above_db": -35.0, "to_quiet_below_db": -45.0},
+    "source": "base",               # whose readings count: base (the base's microphones, through the link) | mic (the Jetson's own)
+    "mic": {                        # the Jetson's microphone as the noise meter (robot/perception/mic_noise.py), with source: mic
+        "chunk_s": 0.5, "level_mode": "peak", "grace_s": 0.5, "pose_max_age_s": 6.0,
+        "offset_db": None, "calibration_file": None, "calibration_mic": "left", "expected_gain_db": None,
+        "log": "run_data/noise_log_jetson.csv",
+        "map_every_s": 60, "map_cell_m": 0.5, "map_min_n": 3, "map_floor_db": None, "map_logs": [],
+    },
 }
 
 STORAGE_DEFAULTS = {

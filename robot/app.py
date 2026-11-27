@@ -135,6 +135,7 @@ class App:
     heard: dict = field(default_factory=lambda: {"mic": "idle", "text": ""})   # what the operator page shows about the microphone
     counter: object = None                        # perception.people.PeopleCounter when faces are watched, else None
     faces_by: str = ""                            # what detects the faces (the AI server, OpenCV on the robot), for the operator page
+    mic_noise: object = None                      # perception.mic_noise.MicNoiseMeter when the Jetson's microphone measures the noise
     active: bool = True                           # False = stopped (the operator page's Start/Stop): the camera shows, but no face makes
                                                   # it say hello and no book is taken until Start
 
@@ -211,6 +212,8 @@ class App:
     def mic_status(self, kind: str, text: str = "") -> None:
         """The listener says what it is doing (listening, hearing, transcribing, idle): show it on the operator page."""
         self.heard = {"mic": kind, "text": text or (self.heard["text"] if kind in ("hearing", "transcribing") else "")}
+        if self.mic_noise is not None:                  # the noise meter leaves out what it hears while the visitor talks to us
+            self.mic_noise.mic_status(kind)
         self.show_state()
 
     def link_info(self) -> dict:
@@ -218,6 +221,8 @@ class App:
         info = {"backend": "turtlebot" if self.link is not None else "sim", "returning": self.dialogue.returning_info()}
         if self.link is not None:
             info.update(self.link.info())
+        if self.mic_noise is not None:                  # the Jetson's own microphone measures the noise, not the base
+            info["noise"] = self.mic_noise.info()
         if self.zones is not None:
             info["zone"] = self.zones.info()
             info["zone"]["source"] = self.zone_source
@@ -288,6 +293,8 @@ class App:
             await self.refresh_zone()
 
     async def _on_noise(self, event: NoiseReading) -> None:
+        if getattr(event, "source", "base") != self.cfg.noise.get("source", "base"):
+            return                                      # the other microphone (config/zones.yaml noise.source): not counted
         if self.zones is not None and self.zones.on_noise(event):
             await self.refresh_zone()
 

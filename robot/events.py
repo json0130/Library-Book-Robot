@@ -355,8 +355,9 @@ class NavCancelled:
 
 @dataclass
 class NoiseReading:
-    """The base's microphones: `overall` in `unit` ("dB" calibrated, "dBFS" relative to full scale). robot_noise: taken while
-    the robot itself was making noise, so it says nothing about the room."""
+    """A noise level: `overall` in `unit` ("dB" calibrated, "dBFS" relative to full scale). robot_noise: taken while
+    the robot itself was making noise, so it says nothing about the room. source: "base" (the base's microphones, through the
+    link) or "mic" (the Jetson's own microphone, perception/mic_noise.py); config/zones.yaml `noise.source` says which counts."""
     overall: float
     left: Optional[float] = None
     right: Optional[float] = None
@@ -366,3 +367,4 @@ class NoiseReading:
     robot_noise: bool = False
     t: float = 0.0
     timestamp: float = field(default_factory=_now)
+    source: str = "base"

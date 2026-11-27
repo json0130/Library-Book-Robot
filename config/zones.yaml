@@ -30,4 +30,28 @@ noise:
   raw_thresholds:                  # dBFS, only used with `uncalibrated: raw`: measure the library at its quietest and busiest
     to_common_above_db: -35
     to_quiet_below_db: -45
-  enabled: true                    # false: the base's microphones are never used for the zone
+  enabled: true                    # false: no microphone is used for the zone
+
+  # Whose microphone: `mic` = the one USB microphone on the Jetson (the TurtleBot has none), measuring between conversations
+  # (robot/perception/mic_noise.py, docs/sound_map.md "One microphone on the Jetson"); `base` = the Dell's noise_logger through
+  # the link. With `mic`, readings from the base are ignored.
+  source: mic
+  mic:
+    # The calibration: this microphone was calibrated on the Dell against a phone sound meter on 2026-11-18 (sound_dB - dBFS
+    # = 97.2 to 97.3 in that survey's log). It holds only at the gain it was made at: Mic Capture Volume 1998 of 3996 (50 %),
+    # which PipeWire shows as -7.80 dB. A different gain is reported at start. calibration_file (calibrate_noise.py's JSON,
+    # e.g. a copy of the Dell's ~/noise_calibration.json) wins over offset_db when it exists.
+    offset_db: 97.25
+    expected_gain_db: -7.8
+    calibration_file: data/noise/mic_calibration.json
+    log: run_data/noise_log_jetson.csv   # every room reading taken while the base is localised, appended (never overwritten)
+    # The sound map (data/noise/noise_grid.json) is rebuilt from these logs every map_every_s while new rows come in.
+    map_every_s: 60
+    map_cell_m: 0.5
+    map_min_n: 3                     # readings a square needs before it is shown
+    map_floor_db: 49.3               # at or below: "quiet" (the microphone's own floor, as in the 2026-11-18 map)
+    map_logs:
+      - path: run_data/noise_log.csv # the 2026-11-18 survey (same microphone, on the Dell): written in the odometry frame,
+        odom_to_map: [19.1, -0.09, -0.09]   # so turned and shifted onto the map, and cut where the survey ended
+        until_s: 450                 # (these two reproduce the map made that day exactly)
+      - path: run_data/noise_log_jetson.csv
