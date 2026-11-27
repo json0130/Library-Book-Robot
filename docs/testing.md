@@ -22,7 +22,16 @@ python -m robot scenarios compare data/eval_runs/A data/eval_runs/B  # did a fix
 python -m robot scenarios live --scenario return_book --zone quiet   # a human tester on the real robot
 python -m robot scenarios run --variants scenarios/heldout_alex.yaml --llm real   # held-out phrasings (below)
 python -m robot scenarios run --scenario returning_interrupted --runs 4 --llm mock --base fake   # through the real link code
+python -m robot scenarios run --scenario all --runs 2 --llm script                 # the scenarios' own LLM replies and failures
+python -m robot scenarios run --scenario full_visit --runs 1 --llm script          # the whole demo, the zone following a sound map
+python -m robot scenarios run --scenario all --runs 2 --llm real --judge           # the AI server's LLM, then it grades the replies
+python -m robot scenarios judge [data/eval_runs/<timestamp>] [--judge-host H]      # grade a batch afterwards (judge.md)
 ```
+
+The three steps of a mock test of the whole system: **1.** `--llm script` (no model: each scenario says what the LLM answers,
+how slowly, or how it fails) to check the flow, the fallbacks and the interruptions; **2.** `--scenario full_visit` (one visit
+end to end: questions, a return, directions, and the trip to the shelf through the sound map); **3.** `--llm real --judge` (the
+AI server's model answers, and is graded afterwards).
 
 - `--base fake` starts `tools/fake_base.py` (the stand-in for the Dell on the TurtleBot, [robot_link.md](robot_link.md)) in the
   process and has the robot drive through the real link client, so the returning scenarios exercise the goals, the
@@ -33,6 +42,10 @@ python -m robot scenarios run --scenario returning_interrupted --runs 4 --llm mo
   `tests/test_robot_link_contract.py` (which can also be pointed at the real Dell: `--target URL`, `--drive`).
 
 - `--runs N` is per scenario, split evenly over the zones (10 runs = 5 quiet + 5 common).
+- `--llm script` answers each LLM request from the scenario's `llm:` list (`robot/scenarios/script_llm.py`): a reply, a delay
+  (real seconds, like the server's), or a failure (`error`: server down, `timeout`, `empty`), chosen by the kind of request
+  (`for: explain | recommend | answer | chat`) and a pattern on the visitor's words; anything not listed gets the mock echo.
+  So a scenario can test what the robot does when the LLM is down, slow, empty or off topic, the same way every run.
 - `--llm mock` uses the repo's mock receiver (`python -m vendor.ai_server.llm receive --mock`, started on a free local
   port): it only echoes the prompt, so it tests the flow, the screens and the fallbacks, not the wording. `--llm real`
   uses the AI server in `config/robot.yaml` and stops with a clear message if `python -m robot check` would fail.
@@ -88,6 +101,30 @@ expect:                            # a list; each item has one kind, plus option
   - {book_list_valid: true}                                                # recommended titles exist in the catalogue, one reason each
 ```
 
+More keys (scenarios/llm_flaky.yaml, slow_llm_barge_in.yaml and full_visit.yaml use them):
+
+```yaml
+setup: {sound_map: scenarios/sound/demo_floor1.json}   # the run uses the fake base; its microphones hear this map where it is,
+                                                       # and the robot's zone follows the map and the noise (zones.sound_map)
+llm:                                                   # --llm script only
+  - {for: explain, reply: "It is about ...", delay_s: 0.6}
+  - {for: answer, match: "who wrote", reply: "{author} wrote it."}
+  - {for: recommend, fail: timeout, delay_s: 1.5}      # error | timeout | empty; `times: 1` answers only once
+steps:
+  - say: {text: ["actually, just return it"], interrupt: 0.5}   # 0.5 robot-s after the previous step, while the robot is busy
+  - leave: {interrupt: 1}                                      # (engage, busy, leave, dropped, place_book and say take it)
+expect:
+  - {zone_path: [common, quiet, common]}               # the zones in force, in order
+  - {voice_follows_zone: true}                         # no normal voice while quiet, no whisper while common
+  - {llm_used: [explain]}                              # the LLM's reply was spoken (llm_fallback: replaced by the catalogue's)
+  - {final_storage: 0}                                 # books left in the storage ring at the end
+  - {max_sentence_chars: 220}
+  - {forbid_phrases: ["told in letters"], with_llm: [script]}   # only in these LLM modes (script | mock | real)
+```
+
+The pretend visitor's actions are published like a sensor's, in their own task, so `interrupt` really lands while the robot
+is still thinking or talking; without it a step waits for the robot to finish, as before.
+
 Tags: a `one_of` branch or `maybe` adds its name; `place_book: unknown` adds `unknown_book`. `when: tag` / `unless: tag`
 make an expectation apply only to some runs. A wrong file is reported with the file and the step
 (`python -m robot scenarios list` loads them all).
@@ -136,6 +173,74 @@ were spoken before the screen changed; timeouts ran while the robot spoke or wai
 the robot, not in the harness: an intent router with fuzzy matching in front of the LLM (`robot/core/intents.py`), a
 repair step after two misses in a row, thinking feedback, screen-before-speech everywhere, and timeouts that wait while
 the robot speaks or thinks. See [architecture.md](architecture.md#understanding-and-feedback).
+
+## The scenarios (12)
+
+| scenario | what it tests |
+|---|---|
+| ask_about_book, find_section, recommend, return_book, returning_interrupted | the core flows (see each file) |
+| full_visit | scenario 1, the whole demo: explain (LLM), who wrote it, return, toilets, goodbye; then the trip to shelf 1-FIC-A through the sound map (zone common > quiet > common) and home |
+| llm_down | every LLM request fails: the catalogue answers, no error reaches the visitor |
+| llm_flaky | an empty explanation, a timed-out answer and a recommendation of a book that does not exist |
+| slow_llm_barge_in | the visitor changes their mind while the LLM is still thinking |
+| leaves_while_thinking | the visitor walks away while the LLM is still thinking |
+| small_talk | chat with no book, one LLM failure in it |
+| misheard_repair | two garbled utterances in a row: the repair, then a tap |
+
+## Sound map runs
+
+`setup: {sound_map: FILE}` (a `data/noise/noise_grid.json`-format file; `scenarios/sound/demo_floor1.json` is an invented one with a
+loud foyer at the station and quiet Fiction stacks around shelf 1-FIC-A) runs that scenario on the fake base with the zone logic
+on: the base's microphones report the map's level where it is (`tools/fake_base.py --sound-map`), the robot decides its zone
+from the pose (`zones.sound_map`: the map where it is clearly quiet or loud, else the section) and the noise, all on the
+scenario clock, and the link polls as many times per robot-second as the real one. The transcript shows `ZONE now QUIET
+(from map)` lines.
+
+## Findings of 2026-11-23 (12 scenarios, quiet and common)
+
+- **Fixed: the zone did not follow the sound map on a trip.** The noise median (45 s) still held the foyer's readings at the
+  shelf, so the room's noise outvoted the map and the zone stayed common. The readings belong to a place now: they are
+  forgotten once the base is `noise.forget_after_m` (1.5 m) away, and the map decides until the new place has its own
+  (core/zones.py). Also: the fake base flags readings as robot noise while it drives, as the real one does.
+- **Fixed: an event that arrived while the robot waited for the LLM waited too.** The state machine queued it until the
+  answer was spoken: a visitor who said "never mind, just return it" waited ~4 s and heard the stale explanation first
+  (slow_llm_barge_in, first feedback 3950 ms against 500), and one who walked away was read the whole answer. Now
+  (core/dialogue.py `moved_on` / `from_llm`) a tap, an understood request, a new question, a new book on the pad or a
+  certain leave stops the wait at once: the late answer, the catalogue fallback and anything else that action would say
+  are dropped (the transcript shows `reply DROPPED, the visitor moved on`), and the new event is handled next (~40 ms).
+  "ok" or "hmm" while it thinks is not moving on. A camera "they left" right after they spoke may be someone looking
+  down at the pad, so then the answer goes on the screen and is not said until they are seen again or speak. The request
+  itself is not stopped: the server finishes it and its answer is thrown away (the local server answers the next
+  question after it).
+- **Fixed (local Qwen3-1.7B): made-up facts.** "The Great Gatsby has 246 pages" (ask_about_book,
+  `honest_about_unknowns`), and in small talk "Yes, it's raining outside". The answers are now grounded in the catalogue
+  (RAG, docs/grounding.md): the model gets the full entry and the entries the question points at, and every answer is
+  checked for numbers and books it was not given before it is spoken (`reply REJECTED, not in the catalogue` in the
+  transcript). The robot answers the weather and the news itself.
+- **Fixed (judge): two questions in a row.** An LLM answer's own closing "Would you like ...?" is cut
+  (`book_llm.drop_offer`); the robot asks what next itself.
+- **Fixed (judge): "tell me a joke"** was routed as "tell me about <book>" ("Which book?"); it is small talk now.
+- **Fixed (judge prompt):** the judge only had the pad book's catalogue entry, so a summary of a tapped recommendation
+  looked made up to it. It now gets the entry (with the shelf) of every book named in the exchange.
+- Results. Before these fixes, `--llm script` passed 20/24 runs and `--llm real` 20/24. After the waiting fix,
+  `--llm script` passed 24/24 and `--llm real` 23/24 (the page count again, "218 pages"), with an A6000 judge mean of
+  4.48/5 (data/eval_runs/20261123-195723). After the grounding fixes, `--llm script` passes 24/24 and `--llm real`
+  24/24 (data/eval_runs/20261124-114017, its two page-count runs rechecked after the honesty check learnt "the catalogue
+  doesn't record page counts"). The judge mean is 4.76/5: grounded 92% > 94%, fit to be spoken 94% > 99%.
+- **Still open (judge):** the small model's wording. It calls I Robot "a novel" where the entry says linked stories,
+  says it "is suitable for beginners" (not in the entry), answers "tell me a joke" with "What kind of joke?" and
+  "how are you today?" with a question back. None of these is a number or a book, so the grounding check cannot see them.
+
+## The LLM judge
+
+`--judge` (or `scenarios judge DIR`) sends every exchange (the visitor's action, the catalogue entry of the book on the pad,
+everything the robot said until the next action) to a judge LLM with a rubric, and writes `judge.jsonl` and `judge.md`:
+the mean score, relevant / grounded / fit-to-be-spoken shares, scores per scenario and the 15 worst exchanges with links to
+their transcripts. The judge is `scenarios.judge` in config/robot.yaml: the bigger model on the A6000 (a6000-lambda-vector,
+100.110.91.42; on 2026-11-23 it answered on port 8001, not 7898). If it does not answer, the robot's own AI server judges and
+the command says so; that model is small (Qwen3-1.7B locally) and uneven: it missed the made-up page count that
+`honest_about_unknowns` caught, and sometimes names the wrong flaw. `--judge-host H --judge-port P` picks another one for
+a run. Either way the judge points at transcripts to read; it is not ground truth.
 
 ## What a run records
 

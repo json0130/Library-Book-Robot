@@ -1,0 +1,18 @@
+name: leaves_while_thinking
+description: >-
+  The visitor asks about a book and walks away while the LLM is still working on the answer (3 s). The camera loses
+  them right after they spoke, which could also be someone looking down at the pad, so the robot does not read the
+  answer out to nobody: it only puts it on the screen, waits out the leave grace, and says goodbye without a word.
+zones: [quiet, common]
+llm:
+  - {for: explain, reply: "It follows a family across three generations, and the twist arrives in chapter nine.", delay_s: 3}
+steps:
+  - engage
+  - place_book: random
+  - say: ["what's this book about?", "can you explain it?"]
+  - leave: {interrupt: 0.5}
+  - wait: {until_state: IDLE, timeout: 120}
+expect:
+  - {state_path: [ENGAGED.ANSWER, ENGAGED.FAREWELL, IDLE]}
+  - {forbid_phrases: ["three generations", "chapter nine"], with_llm: [script], note: "nothing is read out after the visitor left"}
+  - {silent_farewell: true, zones: [quiet]}

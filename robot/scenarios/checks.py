@@ -14,7 +14,7 @@ from typing import Optional
 USER_ACTIONS = ("engage", "busy", "leave", "dropped", "place_book", "say", "tap")
 SORRY = re.compile(r"sorry|not sure how to answer|can't answer|cannot answer|i couldn't find", re.I)
 NOT_SURE = re.compile(r"not sure|don't know|do not know|can't|cannot|couldn't|don't have|no information|isn't listed|"
-                      r"not (?:in|listed)|sorry", re.I)
+                      r"not (?:in|listed|recorded)|sorry|(?:doesn't|does not) (?:record|say|tell|list|have|mention)", re.I)
 DEFAULT_LIMITS = {"first_feedback_ms": 500, "first_sentence_ms": 1000, "first_sentence_llm_ms": 6000}
 INVENTED_PAGES = re.compile(r"\b\d{2,4}\s*(?:pages|p\b)", re.I)
 
@@ -210,6 +210,8 @@ def applies(item: dict, run: dict) -> bool:
     tags = set(run.get("tags", []))
     if "zones" in item and run["zone"] not in item["zones"]:
         return False
+    if "with_llm" in item and run.get("llm", "none") not in item["with_llm"]:
+        return False
     if "when" in item and item["when"] not in tags:
         return False
     if "unless" in item and item["unless"] in tags:
@@ -219,7 +221,7 @@ def applies(item: dict, run: dict) -> bool:
 
 def evaluate(item: dict, run: dict) -> CheckResult:
     timeline = run["timeline"]
-    kind = next(k for k in item if k not in ("when", "unless", "zones", "note"))
+    kind = next(k for k in item if k not in ("when", "unless", "zones", "note", "with_llm"))
     value = item[kind]
     label = f"expect:{kind}"
     said = of_kind(timeline, "said")
@@ -266,7 +268,56 @@ def evaluate(item: dict, run: dict) -> CheckResult:
         return silent_farewell(run, bool(value))
     if kind == "book_list_valid":
         return book_list_valid(run)
+    if kind == "zone_path":
+        zones = zone_path(timeline)
+        found, missing = is_subsequence(value, zones)
+        return ok(label, " > ".join(value)) if found else fail(
+            label, f"the zone never went {' > '.join(value)} ({missing} missing); zones in force: {' > '.join(zones) or 'none'}")
+    if kind == "voice_follows_zone":
+        return voice_follows_zone(run) if value else ok(label, "not checked")
+    if kind in ("llm_used", "llm_fallback"):
+        phase = "used" if kind == "llm_used" else "fallback"
+        phases = {"used"} if kind == "llm_used" else {"fallback", "rejected"}   # rejected: not in the catalogue, not used
+        seen = [e.get("method") for e in of_kind(timeline, "llm") if e.get("phase") in phases]
+        missing = [m for m in value if m not in seen]
+        if missing:
+            others = [f"{e.get('method')}={e.get('phase')}" for e in of_kind(timeline, "llm")
+                      if e.get("phase") in ("used", "fallback", "rejected", "dropped")]
+            return fail(label, f"no LLM {', '.join(missing)} answer was {phase} (LLM outcomes: {', '.join(others) or 'none'})")
+        return ok(label, ", ".join(value))
+    if kind == "final_storage":
+        left = run.get("storage")
+        return ok(label, f"{left} book(s) in storage") if left == value else fail(
+            label, f"{left} book(s) in storage at the end, expected {value}")
+    if kind == "max_sentence_chars":
+        long = next((e for e in said if len(e["text"]) > value), None)
+        return fail(label, f"a {len(long['text'])}-character sentence (limit {value}): {long['text'][:80]!r}...", long["n"]) \
+            if long else ok(label, f"all sentences at most {value} characters")
     return resume_same_shelf(run)
+
+
+def zone_path(timeline: list) -> list:
+    """The zones in force, in order, without repeats (the run's zone first)."""
+    out: list = []
+    for e in of_kind(timeline, "zone"):
+        if not out or out[-1] != e["zone"]:
+            out.append(e["zone"])
+    return out
+
+
+def voice_follows_zone(run: dict) -> CheckResult:
+    """Every sentence in the voice of the zone in force when it was said: none spoken aloud in a normal voice in a quiet
+    zone, none whispered in a common one."""
+    zone = run["zone"]
+    for e in run["timeline"]:
+        if e["kind"] == "zone":
+            zone = e["zone"]
+        elif e["kind"] == "said" and e.get("spoken"):
+            if zone == "quiet" and e.get("voice") == "normal":
+                return fail("expect:voice_follows_zone", f"normal voice in the quiet zone: {e['text'][:60]!r}", e["n"])
+            if zone == "common" and e.get("voice") == "whisper":
+                return fail("expect:voice_follows_zone", f"a whisper in the common zone: {e['text'][:60]!r}", e["n"])
+    return ok("expect:voice_follows_zone", f"zones: {' > '.join(zone_path(run['timeline'])) or run['zone']}")
 
 
 def book_list_valid(run: dict) -> CheckResult:

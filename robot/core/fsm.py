@@ -329,6 +329,7 @@ class Machine:
         self._suspended = 0                                 # >0: the "timeout" timers wait (the robot is speaking or thinking)
         self._armed: dict[str, list] = {}                   # state -> [(seconds, event)] as armed, to start them again
         self._current: Optional[Event] = None               # the event being handled
+        self.before_event: Optional[Callable[[Event], Any]] = None   # called as each queued event is taken up
 
     # ---- where we are ----
     @property
@@ -433,6 +434,8 @@ class Machine:
                     raise RuntimeError("the state machine kept posting events to itself; giving up")
                 event = self._queue.popleft()
                 self._current = event
+                if self.before_event is not None:
+                    self.before_event(event)
                 if event.name == "__start__":
                     await self._go(self.spec.leaf_of(self.spec.initial), [], Event("start", source=event.source), False)
                 elif event.name == "__force__":

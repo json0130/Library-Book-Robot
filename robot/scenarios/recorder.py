@@ -3,19 +3,22 @@
 Every entry is a dict {"n": line number, "t": robot seconds since the run began, "rt": real seconds, "kind": ..., ...}.
 The kinds: step (what the pretend visitor did), state (a transition), said (the robot's sentence, with its voice),
 screen (a ScreenUpdate), cmd (an ESP32 command), chime, nav (NavigationRequested), llm (a request, reply or what the
-robot did with it), log (a warning or error from the robot) and error. Checks and the transcript read this timeline;
+robot did with it), zone (the zone in force changed, and why: typed, map, noise, frozen), log (a warning or error from
+the robot) and error. Checks and the transcript read this timeline;
 nothing here changes how the robot behaves: it subscribes to the bus and wraps the actuators to observe them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
 from dataclasses import asdict
 from typing import Callable, Optional
 
-from robot.events import (NavigationRequested, ScreenUpdate, StateTransition, ThinkingEnded, ThinkingStarted)
+from robot.events import (ContextChanged, NavigationRequested, ScreenUpdate, StateTransition, ThinkingEnded,
+                          ThinkingStarted)
 from robot.services.book_llm import BookAssistant
 
 SKIP_EVENTS = {"StateEntered", "ThinkingStarted", "ThinkingEnded", "ReplySentence", "ExpressionRequested", "StyleChanged", "ContextChanged",
@@ -50,6 +53,7 @@ class Recorder:
         self.entries: list = []
         self.event_names: list = []                    # [(line number, event class name)]
         self.last_screen: Optional[dict] = None
+        self.zone: Optional[str] = None
         self.lock = threading.Lock()
 
     def add(self, kind: str, **fields) -> dict:
@@ -78,6 +82,11 @@ class Recorder:
         elif isinstance(event, (ThinkingStarted, ThinkingEnded)):
             self.add("thinking", phase="start" if isinstance(event, ThinkingStarted) else "end",
                      ms=getattr(event, "ms", None))
+        elif isinstance(event, ContextChanged):
+            if event.zone != self.zone:
+                self.zone = event.zone
+                self.add("zone", zone=event.zone, source=getattr(event, "zone_source", "") or "typed",
+                         noise_db=event.noise_db)
         elif isinstance(event, NavigationRequested):
             self.add("nav", title=event.title, isbn=event.isbn, shelf=event.shelf, section=event.section,
                      floor=event.floor, x=event.x, y=event.y)
@@ -153,7 +162,15 @@ class RecordingAssistant(BookAssistant):
         self.recorder = recorder
 
     async def _outcome(self, method: str, coroutine):
-        reply = await coroutine
+        try:
+            reply = await coroutine
+        except asyncio.CancelledError:                   # the visitor moved on while it was coming (dialogue.from_llm)
+            self.recorder.add("llm", phase="dropped", method=method, reply="")
+            raise
+        if self.last_rejected:                           # it stated what the catalogue does not (grounding.py)
+            self.recorder.add("llm", phase="rejected", method=method, reply=(reply or "")[:TEXT_LIMIT],
+                              problems=list(self.last_rejected))
+            return reply
         self.recorder.add("llm", phase="used" if reply else "fallback", method=method,
                           reply=(reply or "")[:TEXT_LIMIT])
         return reply

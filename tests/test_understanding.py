@@ -7,7 +7,7 @@ import threading
 import time
 import unittest
 
-from robot.events import (BookDropped, BookPlaced, PersonEngaged, ScreenUpdate, ThinkingEnded,
+from robot.events import (BookDropped, BookPlaced, PersonEngaged, PersonLeft, ScreenUpdate, ThinkingEnded,
                           ThinkingStarted, UserUtterance)
 from tests.test_dialogue import HITCH, StubClient, advance, run, scanned
 from tests.test_fsm import started
@@ -78,6 +78,85 @@ class ThinkingTest(unittest.TestCase):
         kinds = [w[0] for _, w in log]
         self.assertLess(kinds.index("thinking"), kinds.index("thinking_end"))
         self.assertLess(kinds.index("thinking_end"), kinds.index("spoken"))
+
+
+class MovedOnWhileThinkingTest(unittest.TestCase):
+    """The visitor does something new while the robot waits for the LLM: the wait stops at once and the late answer is
+    never said; a camera that loses them right after they asked only moves the answer to the screen."""
+
+    ANSWER = "It is a comic journey through space, with a towel."
+
+    def setUp(self):
+        quiet_logs(self)
+
+    def asked(self, zone="common", delay=1.0):
+        app = new_app(zone, llm=SlowClient(self.ANSWER, "Douglas Adams wrote it.", delay=delay))
+        app.dialogue.settings.intents["thinking_ack_s"] = 5
+        run(app, PersonEngaged(), BookPlaced(), scanned(HITCH))
+        return app, watch_times(app)
+
+    def during(self, app, *events, after=0.15):
+        """Ask what the book is about, and publish `events` while the LLM is still working on it."""
+        async def go():
+            question = asyncio.create_task(app.bus.publish(UserUtterance("what is this book about?")))
+            await asyncio.sleep(after)
+            started = time.monotonic()
+            for e in events:
+                await app.bus.publish(e)
+            await question
+            return time.monotonic() - started
+        return asyncio.run(go())
+
+    def spoken(self, log):
+        return [what[1] for _, what in log if what[0] == "spoken"]
+
+    def test_a_barge_in_is_handled_at_once_and_the_late_answer_is_dropped(self):
+        for zone in ("quiet", "common"):
+            with self.subTest(zone=zone):
+                app, log = self.asked(zone)
+                waited = self.during(app, UserUtterance("never mind, just return it"))
+                self.assertLess(waited, 0.6, "it did not wait for the 1 s LLM answer")
+                self.assertEqual(app.dialogue.state, "ENGAGED.STORE")
+                self.assertFalse([t for t in self.spoken(log) if "towel" in t or "summary" in t.lower()], self.spoken(log))
+                self.assertFalse(app.dialogue.superseded)
+
+    def test_after_a_barge_in_the_robot_speaks_again(self):
+        app, log = self.asked()
+        self.during(app, UserUtterance("just return it"))
+        self.assertTrue(any("returning" in t for t in self.spoken(log)), self.spoken(log))
+        run(app, BookDropped())
+        self.assertTrue(any("storage slot" in t for t in self.spoken(log)[-3:]), self.spoken(log))
+
+    def test_a_tap_drops_the_answer_too(self):
+        from robot.events import UserChoice
+        app, log = self.asked()
+        self.during(app, UserChoice("return"))
+        self.assertEqual(app.dialogue.state, "ENGAGED.STORE")
+        self.assertFalse([t for t in self.spoken(log) if "towel" in t])
+
+    def test_a_filler_while_it_thinks_is_not_moving_on(self):
+        app, log = self.asked(delay=0.4)
+        self.during(app, UserUtterance("ok"))
+        self.assertTrue(any("towel" in t for t in self.spoken(log)), self.spoken(log))
+
+    def test_a_visitor_who_has_gone_is_not_read_the_answer(self):
+        app, log = self.asked()
+        waited = self.during(app, PersonLeft(source="operator"))
+        self.assertLess(waited, 0.6)
+        self.assertFalse([t for t in self.spoken(log) if "towel" in t])
+        self.assertEqual(app.dialogue.state, "ENGAGED.FAREWELL")
+
+    def test_the_camera_losing_them_right_after_they_asked_shows_the_answer_instead(self):
+        app, log = self.asked(delay=0.4)
+        shown = []
+        app.bus.subscribe(ScreenUpdate, lambda e: shown.append(str(e)))
+        self.during(app, PersonLeft(source="sensor"))
+        self.assertFalse([t for t in self.spoken(log) if "towel" in t], "not out loud")
+        self.assertTrue(any("towel" in s for s in shown), "on the screen")
+        self.assertTrue(app.dialogue.fsm.is_in("ENGAGED"), "not a goodbye yet: they may be looking at the pad")
+        run(app, PersonEngaged(), UserUtterance("who wrote it?"))
+        self.assertTrue(any("Douglas Adams" in t for t in self.spoken(log)), "seen again: it speaks")
+        self.assertFalse(app.dialogue.lost_while_thinking)
 
 
 class ScreenBeforeSpeechInStateTest(unittest.TestCase):

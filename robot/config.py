@@ -88,6 +88,7 @@ NOISE_DEFAULTS = {                  # config/zones.yaml `noise:`; the instantane
     "enabled": True,                # use the base's microphones for the zone
     "window_s": 45,                 # rolling median over this many seconds
     "min_samples": 6,               # readings needed before the median counts
+    "forget_after_m": 1.5,          # the readings describe a place: once the base is this far from where they were heard, forget them
     "to_common_above_db": 55.0,     # hysteresis (calibrated dB): above this the room counts as common...
     "to_quiet_below_db": 48.0,      # ...and below this as quiet again; in between the last answer stands
     "uncalibrated": "ignore",       # readings with calibrated=false: ignore | raw (compare with raw_thresholds, in dBFS)
@@ -138,6 +139,7 @@ SCENARIO_DEFAULTS = {               # the scenario test harness (robot/scenarios
     "speech_probability": 0.3,      # chance that a `say` step gets speech-recognition style changes (config/speech_errors.yaml)
     "think_s": 0.8,                 # robot-seconds the pretend visitor waits after the robot has finished, before the next step
     "run_timeout_s": 240,           # real seconds before one run is stopped and marked as stuck
+    "judge": {"host": None, "port": None},   # the LLM that grades replies (scenarios/judge.py); none = the robot's AI server
     "latency": {"first_feedback_ms": 500,        # a screen update or the thinking indication
                 "first_sentence_ms": 1000,       # the first content sentence of a deterministic / catalogue answer
                 "first_sentence_llm_ms": 6000},  # ...of an answer that waited for the LLM

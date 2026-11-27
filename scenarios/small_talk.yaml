@@ -1,0 +1,25 @@
+name: small_talk
+description: >-
+  A visitor chats without a book: how are you, a joke, the weather and their favourite colour (the LLM fails on that
+  one). The joke goes to the LLM as small talk, not "tell me about <a book>"; the weather is answered by the robot
+  itself (it cannot see outside, and a small model guesses "yes, it's raining"); the failure is handled without an
+  error, and the visit ends cleanly.
+zones: [quiet, common]
+llm:
+  - {for: chat, match: "colou?r", fail: error}
+  - {for: chat, match: "joke", reply: "Why did the library book go to the doctor? It had a bad case of loose pages!", delay_s: 0.5}
+  - {for: chat, reply: "I'm doing great, thanks for asking! I'm Stuart, and I help with books here.", delay_s: 0.5}
+steps:
+  - engage
+  - say: ["how are you today?", "how's it going?"]
+  - say: ["tell me a joke", "do you know any jokes?"]
+  - say: ["what's the weather like outside?", "is it raining outside?"]
+  - say: ["what's your favourite colour?", "what colour do you like best?"]
+  - say: ["that's all, thanks", "I'm done", "bye"]
+  - wait: {until_state: IDLE, timeout: 60}
+expect:
+  - {state_path: [ENGAGED.GREET, ENGAGED.FAREWELL, IDLE]}
+  - {llm_used: [chat], with_llm: [script]}
+  - {require_phrases_any: ["can't see outside"], note: "the weather is not guessed"}
+  - {forbid_phrases: ["Which book?", "it's raining", "it is raining", "sunny today"], note: "a joke is not 'tell me about'; no weather made up"}
+  - {forbid_phrases: ["[MOCK]", "not reachable", "error"], with_llm: [script]}

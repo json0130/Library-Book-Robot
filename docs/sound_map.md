@@ -139,3 +139,12 @@ together by listing several CSV files (keep copies with different names, for exa
 | No squares, "no readings with a position" | the logger writes nothing while the robot moves or speaks: let it stand still at each point |
 | Few points in the plan | the map shows only ground it has seen; extend the map, or use `--spacing 1.5 --clearance 0.3` |
 | The robot stops with NOT LOCALISED mid-survey | the LiDAR stopped (check the cable), see `docs/robot_link.md`; start the stack again |
+
+## The robot following the map
+
+With `zone_from_pose: true` and `sound_map: data/noise/noise_grid.json` in config/zones.yaml, the robot's zone where it stands comes from
+the map wherever the map is clearly quiet (<= noise.quiet_below_db, 45 dB) or loud (>= noise.common_above_db, 60 dB), with the
+same blend as the Sound map panel (robot/services/sound_map.py); elsewhere the section's zone. The live noise still wins once
+the base has heard enough where it is (noise readings are forgotten after it moves 1.5 m). It is off by default: the map of
+2026-11-18 has 8 points at 50-52 dB, which would change nothing. Test it with `python -m robot scenarios run --scenario
+full_visit --llm script` (docs/testing.md, Sound map runs).

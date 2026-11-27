@@ -1,0 +1,22 @@
+name: llm_down
+description: >-
+  The AI server is down for the whole visit: every LLM request fails at once. The visitor asks what the book is about,
+  who wrote it and for something similar, and must still get the catalogue's answers, never an error message.
+zones: [quiet, common]
+llm:
+  - {fail: error, note: "every request: connection refused"}
+steps:
+  - engage
+  - place_book: random
+  - say: ["tell me about it", "what is this book about?"]
+  - say:
+      text: ["who wrote it?", "who is the author?"]
+      answerable: true
+  - say: ["can you recommend something similar?", "anything like this one?", "recommend me something like it"]
+  - say: ["that's all, thanks", "I'm done"]
+  - wait: {until_state: IDLE, timeout: 60}
+expect:
+  - {state_path: [ENGAGED.SCAN, ENGAGED.ANSWER, ENGAGED.RECOMMEND, ENGAGED.FAREWELL]}
+  - {llm_fallback: [explain, recommend], with_llm: [script], note: "both fell back to the catalogue text"}
+  - {forbid_phrases: ["[MOCK]", "not reachable", "server", "error"], with_llm: [script], note: "no error reaches the visitor"}
+  - {book_list_valid: true}

@@ -8,6 +8,9 @@ The base's microphones (the Dell's `noise_logger`) send a NoiseReading about twi
                      reading (calibrated = false) is ignored, or compared with `noise.raw_thresholds`, as
                      `noise.uncalibrated` says (ignore | raw).
     rolling median   over `noise.window_s` (45 s): a door slam or one burst of speech does not change the room.
+    a place          the readings describe where they were heard: core/zones.py forgets them (`forget()`) once the base is
+                     `noise.forget_after_m` (1.5 m) away, so after a trip the new place is judged by its own noise, not
+                     by the last 45 s at the old one.
     hysteresis       the room becomes common when the median is above `to_common_above_db` (55) and quiet again only when
                      it is below `to_quiet_below_db` (48); in between, the last answer stands. No answer (None) until
                      `min_samples` readings are in, and again when the readings stop (the window empties).
@@ -79,6 +82,12 @@ class NoiseFilter:
         self._prune(now)
         self._decide()
         return True
+
+    def forget(self) -> None:
+        """Drop every reading: they were heard somewhere else (core/zones.py, when the base has moved away)."""
+        self.window.clear()
+        self._zone = None
+        self.forgotten = getattr(self, "forgotten", 0) + 1
 
     def _prune(self, now: float) -> None:
         while self.window and now - self.window[0][0] > self.window_s:

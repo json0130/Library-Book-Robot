@@ -27,6 +27,8 @@ scenarios:                # the scenario test harness: python -m robot scenarios
   speech_probability: 0.3 # chance that a `say` step gets speech-recognition style changes (the list is config/speech_errors.yaml)
   think_s: 0.8            # robot-seconds the pretend visitor waits after the robot has finished, before the next step
   run_timeout_s: 240      # real seconds before a run is stopped and marked as stuck
+  judge: {host: 100.110.91.42, port: 8001}  # the LLM that grades the replies (--judge, `scenarios judge`): the bigger model on the
+                          # A6000 (a6000-lambda-vector). If it does not answer, the robot's own AI server judges instead (said so)
   latency:                # thresholds for the latency checks (real milliseconds)
     first_feedback_ms: 500      # a screen update or the thinking indication
     first_sentence_ms: 1000     # first content sentence of a deterministic / catalogue answer

@@ -25,8 +25,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--scenario", default="all", help="all or a scenario name (default all)")
     run.add_argument("--runs", type=int, default=10, help="runs per scenario, split evenly over the zones (default 10)")
     run.add_argument("--zones", default="quiet,common", help="comma-separated: quiet,common")
-    run.add_argument("--llm", choices=("real", "mock"), default="mock",
-                     help="real: the AI server in config/robot.yaml; mock: the repo's mock receiver (default)")
+    run.add_argument("--llm", choices=("real", "mock", "script"), default="mock",
+                     help="real: the AI server in config/robot.yaml; mock: the repo's mock receiver (default); script: each\n"
+                          "scenario's own `llm:` replies, delays and failures (robot/scenarios/script_llm.py), the mock echo otherwise")
     run.add_argument("--seed", type=int, default=1, help="base seed; every run's own seed is derived from it and recorded")
     run.add_argument("--speed", type=float, default=10.0, help="run the robot's own timers this many times faster (default 10)")
     run.add_argument("--typos", type=float, default=None, help="chance that a `say` step gets typos (default scenarios.typo_probability)")
@@ -39,12 +40,20 @@ def build_parser() -> argparse.ArgumentParser:
                      help="sim: the drive to a shelf is a timer (default). fake: tools/fake_base.py is started and the robot drives\n"
                           "through the real link code (docs/robot_link.md), so the returning scenarios exercise it")
     run.add_argument("--out", type=Path, default=None, help="output directory (default data/eval_runs/<timestamp>)")
+    run.add_argument("--judge", action="store_true",
+                     help="afterwards, have the AI server's LLM grade every exchange (judge.md; robot/scenarios/judge.py)")
+    jud = sub.add_parser("judge", help="the AI server's LLM grades what the robot said in a run directory (judge.md)")
+    jud.add_argument("directory", type=Path, nargs="?", default=None, help="default: the latest run directory")
+    for parser in (run, jud):
+        parser.add_argument("--judge-host", default=None, help="the judge's LLM server (default: scenarios.judge in "
+                            "config/robot.yaml, the bigger model on the A6000; the robot's AI server if that is down)")
+        parser.add_argument("--judge-port", type=int, default=None)
     rep = sub.add_parser("report", help="write summary.md and review.csv for a run directory")
     rep.add_argument("directory", type=Path)
     play = sub.add_parser("replay", help="run one recorded run again with the same seed and choices")
     play.add_argument("run_id")
     play.add_argument("--dir", type=Path, default=None, help="the run directory (default: the latest)")
-    play.add_argument("--llm", choices=("real", "mock", "recorded"), default="recorded")
+    play.add_argument("--llm", choices=("real", "mock", "script", "recorded"), default="recorded")
     play.add_argument("--variants", type=Path, default=None, metavar="FILE",
                       help="the phrasings file, for a run of a held-out batch")
     cmp_ = sub.add_parser("compare", help="compare two run directories")
@@ -71,6 +80,8 @@ def pick_names(scenarios: dict, wanted: str) -> list:
 
 def llm_target(mode: str, cfg, stack: ExitStack) -> tuple:
     """(host, port, mode) for the LLM mode, starting the mock receiver or checking the real server."""
+    if mode == "script":
+        return "script", None, "script"
     if mode == "mock":
         host, port = stack.enter_context(runner.mock_llm_server())
         return host, port, "mock"
@@ -111,6 +122,14 @@ def dispatch(args) -> int:
         print(f"Wrote {target}")
         return 0
     cfg = load_config()
+    if args.action == "judge":
+        from robot.scenarios.judge import judge_directory
+        directory = args.directory or runner.latest_run_dir()
+        if directory is None:
+            raise FileNotFoundError("no run directories in data/eval_runs/: run some scenarios first")
+        target = judge_directory(directory, cfg, host=args.judge_host, port=args.judge_port)
+        print(f"\n{target.read_text(encoding='utf-8').split('## Lowest')[0].strip()}\n\nWrote {target}")
+        return 0
     if args.action == "run":
         return run_command(args, scenarios, cfg)
     if args.action == "replay":
@@ -152,6 +171,11 @@ def run_command(args, scenarios: dict, cfg) -> int:
     failed = [r for r in records if not r["passed"]]
     print(f"\n{len(records) - len(failed)}/{len(records)} runs passed in {time.time() - started:.0f} s.\n"
           f"Summary: {summary}\nReview sheet: {review}")
+    if getattr(args, "judge", False):
+        from robot.scenarios.judge import judge_directory
+        print()
+        target = judge_directory(out_dir, cfg, host=args.judge_host, port=args.judge_port)
+        print(f"{target.read_text(encoding='utf-8').split('## Lowest')[0].strip()}\nJudge: {target}")
     return 0 if not failed else 1
 
 
@@ -170,7 +194,7 @@ def replay_command(args, scenarios: dict, cfg) -> int:
         scenario = heldout_set(args.variants, scenarios, old["scenario"])[old["scenario"]]
     mode = old["llm"] if args.llm == "recorded" else args.llm
     with ExitStack() as stack:
-        llm = llm_target(mode, cfg, stack) if mode in ("real", "mock") else ("none", None, "none")
+        llm = llm_target(mode, cfg, stack) if mode in ("real", "mock", "script") else ("none", None, "none")
         new = asyncio.run(runner.play(scenario, old["zone"], old["seed"], args.run_id, cfg, llm, old["speed"],
                                       old.get("typo_probability"), speech_probability=old.get("speech_probability", 0.0),
                                       base=old.get("base", "sim")))

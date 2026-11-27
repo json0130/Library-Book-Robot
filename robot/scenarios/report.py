@@ -52,7 +52,13 @@ def format_entry(e: dict) -> str:
             return f"{head} llm    reply ({e['ms']} ms{first}): {e['reply'][:100]!r}"
         if e["phase"] == "error":
             return f"{head} llm    ERROR ({e['ms']} ms): {e['error'][:100]}"
-        return f"{head} llm    {e['method']}: reply {'USED' if e['phase'] == 'used' else 'DISCARDED, catalogue fallback'}"
+        outcome = {"used": "USED", "dropped": "DROPPED, the visitor moved on before it came",
+                   "rejected": f"REJECTED, not in the catalogue ({', '.join(e.get('problems') or [])})"}.get(
+            e["phase"], "DISCARDED, catalogue fallback")
+        return f"{head} llm    {e['method']}: reply {outcome}"
+    if kind == "zone":
+        heard = f", noise {e['noise_db']:.0f} dB" if e.get("noise_db") is not None else ""
+        return f"{head} ZONE   now {e['zone'].upper()} (from {e.get('source') or 'typed'}{heard})"
     if kind == "log":
         return f"{head} LOG {e['level']} {e['logger']}: {e['message']}"
     return f"{head} ERROR {e.get('where', '')}: {e.get('message', '')}"
@@ -66,7 +72,9 @@ def _short(fields: dict, limit: int = 160) -> str:
 def render_transcript(record: dict, scenario=None) -> str:
     lines = [f"# {record['run_id']}", "",
              f"- scenario: **{record['scenario']}**" + (f" - {scenario.description}" if scenario and scenario.description else ""),
-             f"- zone: **{record['zone']}**, seed `{record['seed']}`, speed x{record['speed']:g}, llm: {record['llm']}",
+             f"- zone: **{record['zone']}**, seed `{record['seed']}`, speed x{record['speed']:g}, llm: {record['llm']}"
+             + (f", base: {record['base']}" if record.get("base") and record["base"] != "sim" else "")
+             + (f", sound map: `{record['sound_map']}` (the zone follows it)" if record.get("sound_map") else ""),
              f"- result: **{'PASS' if record['passed'] else 'FAIL'}**, ended in `{record['final_state']}`, "
              f"{record['storage']} book(s) left in storage",
              f"- replay: `python -m robot scenarios replay {record['run_id']}`",

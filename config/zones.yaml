@@ -5,6 +5,9 @@ default_zone: common
 zone_from_pose: false    # true: with a localised base, the zone is that of the floor-plan section it is in (the section's own
                          # `zone:` in data/floorplan.yaml, else the zone of its shelves), `default_zone` outside every section
 zone_dwell_s: 3          # ...and a new zone must be held this long before it counts (a section's edge does not flicker)
+sound_map: null          # data/noise/noise_grid.json: with zone_from_pose, where the sound map is clearly quiet (<= noise.quiet_below_db)
+                         # or loud (>= noise.common_above_db) that zone wins over the section's. null = sections only. The map of
+                         # 2026-11-18 has 8 points at 50-52 dB (in between): it changes nothing until a full survey (docs/sound_map.md)
 
 map:                     # named areas -> zone
   reading_room: quiet
@@ -24,6 +27,7 @@ noise:
   # Readings made while the robot talks or drives (robot_noise) are ignored. Only calibrated dB can be compared with these.
   window_s: 45
   min_samples: 6                   # readings needed before the median counts
+  forget_after_m: 1.5              # the readings describe a place: forget them once the base is this far from where they were heard (0 = never)
   to_common_above_db: 55
   to_quiet_below_db: 48
   uncalibrated: ignore             # a reading with calibrated=false (dBFS): ignore it, or `raw` = compare with raw_thresholds

@@ -38,15 +38,43 @@ GROUNDING = (
 )
 
 
-def record_text(book) -> str:
+NOT_RECORDED = ("The catalogue does not record page counts, publishers, editions, prices, awards, sales or reviews, "
+                "so you do not know them.")
+HONEST = "I'm sorry, the catalogue doesn't tell me that about {title}."
+OFFER_QUESTION = re.compile(
+    r"^(would you like|do you want|want me to|shall i|should i|can i|could i|may i|is there anything|anything else|"
+    r"what else|how about|would you be interested|are you interested|let me know)\b", re.I)
+
+
+def record_text(book, where: bool = False) -> str:
+    """The catalogue entry as the model sees it: every fact the catalogue holds about the book (where=True: also
+    its shelf, for the judge)."""
     lines = [f"Title: {book.title}", f"Author: {book.author or 'unknown'}"]
     if book.genre:
         lines.append(f"Genre: {book.genre}")
+    if getattr(book, "year", None):
+        lines.append(f"First published: {book.year}")
+    if getattr(book, "series", ""):
+        index = getattr(book, "series_index", None)
+        lines.append(f"Series: {book.series}" + (f", book {index}" if index else ""))
     if book.subjects:
         lines.append("Topics: " + ", ".join(book.subjects))
     if book.summary:
         lines.append(f"Summary: {book.summary}")
+    if where and getattr(book, "shelf", None):
+        lines.append(f"Shelf: {book.shelf}" + (f", {book.section} section" if getattr(book, "section", "") else "")
+                     + (f", level {book.floor}" if getattr(book, "floor", None) is not None else ""))
     return "\n".join(lines)
+
+
+def drop_offer(reply: str) -> str:
+    """The reply without a closing "Would you like ...?" of its own: the robot asks what next itself, with the
+    answers it understands (core/dialogue.py follow_up), and two questions in a row confuse a visitor. A reply
+    that is only a question (asking what they mean) is kept."""
+    sentences = split_sentences(reply)
+    while len(sentences) > 1 and sentences[-1].rstrip().endswith("?") and OFFER_QUESTION.match(sentences[-1].strip()):
+        sentences.pop()
+    return " ".join(sentences)
 
 
 def explain_request(book) -> str:
@@ -75,20 +103,25 @@ def recommend_request(book, candidates: list) -> str:
 
 CHAT_RULES = (
     "\n\nNo book is on your pad right now and you have no catalogue in front of you, so do not name or "
-    "describe specific books and do not say what the library holds. Chat naturally. Mention that you can "
-    "return, explain and recommend books once they place one on your pad only when it fits, not in every "
-    "reply; if they ask for a recommendation or an explanation, ask them to place a book on your pad."
+    "describe specific books and do not say what the library holds. Chat naturally, and answer what they "
+    "actually asked first (asked how you are, say how you are). You are indoors with no window, news or "
+    "internet: you do not know the weather, the news or sports results, so never say what they are. Mention "
+    "that you can return, explain and recommend books once they place one on your pad only when it fits, "
+    "not in every reply; if they ask for a recommendation or an explanation, ask them to place a book on your pad."
 )
 
 
-def question_request(book, question: str) -> str:
-    return (f"Catalogue entry:\n{record_text(book)}\n\n"
+def question_request(book, question: str, related: list = ()) -> str:
+    """related: other catalogue books the question points at (retrieval.CatalogueIndex), best first."""
+    others = "".join(f"\n\nOther catalogue entry {i} (use it only if the question is about it):\n{record_text(b)}"
+                     for i, b in enumerate(related, 1))
+    return (f"Catalogue entry:\n{record_text(book)}{others}\n\n{NOT_RECORDED}\n\n"
             f"The visitor said: \"{question}\"\n"
             "If this is about the book, answer in at most three short spoken sentences, using only the "
-            "catalogue entry and what was said earlier in this conversation. If the entry does not say, "
-            "tell them you don't have that information and offer to explain the book, suggest similar "
-            "books, or point them to the help desk. If it is a general question for you (who you are, what "
-            "you can do), answer that briefly and do not bring up the book unless they ask.")
+            "catalogue entries and what was said earlier in this conversation. If the entries do not say, "
+            "tell them plainly that the catalogue doesn't say; do not guess. If it is a general question for "
+            "you (who you are, what you can do), answer that briefly and do not bring up the book unless "
+            "they ask. Do not end with a question: the robot asks what they want next itself.")
 
 
 def clean(reply: str) -> str:
@@ -117,11 +150,44 @@ class BookAssistant:
     """Asks the AI server's LLM about catalogue books. client: services.llm.LLMClient (or any object
     with chat(messages) -> str that raises LLMError)."""
 
-    def __init__(self, client, system: str = LIBRARY_SYSTEM_PROMPT):
+    def __init__(self, client, system: str = LIBRARY_SYSTEM_PROMPT, catalog=None):
+        """catalog: services.books.Catalog. With it a question also gets the catalogue entries it points at
+        (retrieval.py), and every answer is checked against what the model was shown (grounding.py)."""
         self.client = client
         self.system = system + GROUNDING
         self.chat_system = system + CHAT_RULES
         self.history: list[dict] = []
+        self.catalog = catalog
+        self._index = None
+        self.last_rejected: list = []       # what the last answer stated without support ([] if it was fine)
+
+    @property
+    def index(self):
+        if self._index is None and self.catalog is not None and getattr(self.catalog, "books", None):
+            from robot.services.retrieval import CatalogueIndex
+            self._index = CatalogueIndex(self.catalog.books)
+        return self._index
+
+    def related(self, question: str, book=None, k: int = 2) -> list:
+        """The catalogue books (besides the one on the pad) that the question is about."""
+        index = self.index
+        if index is None:
+            return []
+        return [b for _, b in index.search(question, k=k, exclude={book.isbn13} if book is not None else ())]
+
+    def grounded(self, reply: str, facts: list) -> Optional[str]:
+        """The reply if everything it states is in `facts` or the conversation so far; else None (last_rejected says
+        why). Without a catalogue only the numbers are checked."""
+        from robot.services.grounding import unsupported
+        if not reply:
+            return reply
+        titles = [b.title for b in getattr(self.catalog, "books", [])] if self.catalog is not None else []
+        problems = unsupported(reply, list(facts) + [m["content"] for m in self.history], titles)
+        if problems:
+            self.last_rejected = problems
+            log.warning("LLM answer not supported by the catalogue (%s); not used: %r", ", ".join(problems), reply)
+            return None
+        return reply
 
     def reset(self) -> None:
         """Forget the conversation (the visitor left, or a new book started)."""
@@ -141,31 +207,44 @@ class BookAssistant:
         del self.history[:-2 * HISTORY_EXCHANGES]
 
     async def explain(self, book) -> Optional[str]:
-        """A spoken explanation of a catalogue book, or None if the model is unavailable."""
+        """A spoken explanation of a catalogue book, or None if the model is unavailable or states something the
+        entry does not (the dialogue then reads the catalogue summary)."""
+        self.last_rejected = []
         reply = await self._ask(explain_request(book))
-        return reply or None
+        return self.grounded(drop_offer(reply or ""), [record_text(book)]) or None
 
     async def recommend(self, book, candidates: list) -> Optional[str]:
         """A spoken recommendation naming at least one of the candidates (Recommendation objects), or None."""
+        self.last_rejected = []
         if not candidates:
             return None
         reply = await self._ask(recommend_request(book, candidates))
         if reply and not mentions_any(reply, [c.book for c in candidates]):
             log.warning("recommendation names none of the candidates; discarded: %r", reply)
+            self.last_rejected = ["names none of the candidates"]
             return None
-        return reply or None
+        facts = [record_text(book)] + [f"{record_text(c.book)}\n{why_text(c)}\n{c.because or ''}" for c in candidates]
+        return self.grounded(drop_offer(reply or ""), facts) or None
 
     async def answer(self, book, question: str) -> Optional[str]:
-        """A spoken answer to a free question about a catalogue book, or None if the model is unavailable.
-        Earlier questions and answers are part of the prompt, so "and who wrote it?" makes sense."""
-        reply = await self._ask(question_request(book, question))
-        return reply or None
+        """A spoken answer to a free question about a catalogue book, from its entry and the entries the question
+        points at (retrieval); None if the model is unavailable. Earlier questions and answers are part of the
+        prompt, so "and who wrote it?" makes sense. An answer stating what no entry says (a page count, a date) is
+        replaced by an honest "the catalogue doesn't tell me that"."""
+        self.last_rejected = []
+        related = self.related(question, book)
+        reply = await self._ask(question_request(book, question, related))
+        if not reply:
+            return None
+        checked = self.grounded(drop_offer(reply), [record_text(b) for b in (book, *related)] + [question])
+        return checked if checked is not None else HONEST.format(title=book.title)
 
     async def chat(self, said: str) -> Optional[str]:
         """A spoken reply to small talk or a question before any book is on the pad, or None if the model
-        is unavailable. Names no books: the model has no catalogue to draw on."""
+        is unavailable. Names no books and no numbers it was not told: the model has no catalogue to draw on."""
+        self.last_rejected = []
         reply = await self._ask(said, system=self.chat_system)
-        return reply or None
+        return self.grounded(reply or "", [said]) or None
 
     async def _ask(self, prompt: str, system: Optional[str] = None) -> Optional[str]:
         """Send the conversation so far with `prompt` as the visitor's latest turn: for a question that is
