@@ -68,11 +68,12 @@ LOCALISERS = {
              "still_dist_m": 0.12, "still_turn_deg": 10.0, "first_fix_service": "/request_nomotion_update"},
 }
 
-# AMCL's one /amcl_pose for the start pose (set_initial_pose.py) is sent before this node starts (run_robot_link.sh step 2 < step 5),
-# and the topic is not latched: a robot that has not moved since then would never count as localised, and every goal would be
-# refused as NOT LOCALISED. So until the first localisation arrives, AMCL is asked to update without motion
-# (/request_nomotion_update, std_srvs/Empty): it re-weighs its particles where they are and publishes /amcl_pose. It moves nothing
-# and does not change the pose estimate. RTAB-Map publishes on its own, so it needs none.
+# AMCL publishes /amcl_pose for the start pose (set_initial_pose.py) and then nothing while the robot stands still. If that one
+# message is missed, or arrives before the first /odom (so "stood still since" cannot be judged: robot_link/core.py on_odom),
+# the base never counts as localised and every goal is refused as NOT LOCALISED (2026-11-30 13:18-13:59). So until the first
+# localisation arrives, AMCL is asked to update without motion (/request_nomotion_update, std_srvs/Empty): it re-weighs its
+# particles where they are and publishes /amcl_pose. It moves nothing and does not change the estimate. RTAB-Map publishes
+# on its own, so it needs none.
 FIRST_FIX_EVERY_S = 10.0
 
 
@@ -85,7 +86,7 @@ def ask_for_first_fix(has_fix, call, stopping, every_s=FIRST_FIX_EVERY_S, say=lo
             call()
             calls += 1
             if calls == 1:
-                say("asked the localiser for its pose (no-motion update): the start pose was published before this node listened")
+                say("asked the localiser for its pose (no-motion update): AMCL is silent while the robot stands still")
         except Exception as exc:                                          # the service is not up yet, or ROS is restarting
             say("could not ask the localiser for its pose yet (%s): trying again in %g s" % (exc, every_s))
         if stopping.wait(every_s):

@@ -59,6 +59,27 @@ class LocalisedRuleTest(unittest.TestCase):
             core.on_tf(x, 2.0, 0.5, clock())
         self.assertFalse(core.localised())
 
+    def test_a_localisation_before_the_first_odometry_still_counts_once_the_wheels_report(self):
+        """AMCL's start pose arrived 0.1 s after subscribing, before /odom (2026-11-30 13:18): still standing there, it is localised."""
+        core, _, clock = make_core(localised=False)
+        core = type(core)(core.b, Settings(), clock)
+        core.on_tf(1.0, 2.0, 0.5, clock())
+        core.on_localization_pose()                       # no odometry yet
+        clock.advance(0.05)
+        core.on_odom(1.0, 2.0, 0.5, 0.0, 0.0)             # the first odometry, right after
+        drive_clock(core, clock, 60, step=1.0)            # a minute standing still: AMCL says nothing more
+        self.assertTrue(core.localised())
+
+    def test_odometry_long_after_the_localisation_is_not_taken_for_it(self):
+        core, _, clock = make_core(localised=False)
+        core = type(core)(core.b, Settings(), clock)
+        core.on_tf(1.0, 2.0, 0.5, clock())
+        core.on_localization_pose()
+        clock.advance(5.0)                                # the wheels report only 5 s later: where they were then is unknown
+        core.on_odom(1.0, 2.0, 0.5, 0.0, 0.0)
+        drive_clock(core, clock, 10, step=1.0)
+        self.assertFalse(core.localised())
+
     def test_old_localisation_while_standing_still_is_fine(self):
         core, _, clock = make_core()
         drive_clock(core, clock, 120, step=1.0)               # two minutes without a localisation, wheels say nothing moved

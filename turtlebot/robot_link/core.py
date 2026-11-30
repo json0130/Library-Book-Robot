@@ -130,6 +130,11 @@ class LinkCore:
         now = self.clock()
         with self.lock:
             self.odom = (x, y, yaw, now)
+            if self.loc_at is not None and self.loc_odom is None and now - self.loc_at <= self.s.odom_max_age_s:
+                # the localisation came before the first odometry (AMCL's start pose, 0.1 s after subscribing, on 2026-11-30):
+                # this first odometry is where the wheels were then. Without it "stood still" could never hold, and AMCL is silent
+                # while the robot stands still, so the base would never count as localised.
+                self.loc_odom = (x, y, yaw)
         self.activity.on_odom(vx, wz, now)
 
     def on_localization_pose(self, trusted: bool = True) -> None:
