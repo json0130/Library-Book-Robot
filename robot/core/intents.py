@@ -102,8 +102,14 @@ def normalise(text: str) -> str:
         nxt = words[i + 1] if i + 1 < len(words) else ""
         if w in HEARD_BEFORE and nxt in HEARD_BEFORE[w]:
             w = HEARD_AS[w]
+        if w in NUMBER_WORDS and fixed and fixed[-1] in NUMBERED:
+            w = NUMBER_WORDS[w]                         # "section one" is "Section 1" (speech-to-text writes either)
         fixed.append(w)
     return " ".join(fixed)
+
+
+NUMBER_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}
+NUMBERED = {"section", "level", "floor", "shelf", "aisle"}       # only after these: "another one" stays "one"
 
 
 def edit_cost(a: str, b: str) -> float:
@@ -316,7 +322,8 @@ class IntentRouter:
         that do not both mean something alone are, run together, a known word, they become that word."""
         known, out, i = self.known_words(), [], 0
         while i < len(words):
-            if i + 1 < len(words) and not (words[i] in known and words[i + 1] in known):
+            if i + 1 < len(words) and not (words[i] in known and words[i + 1] in known) \
+                    and not (words[i].isdigit() or words[i + 1].isdigit()):   # "section 1" is a name, not "section" split in two
                 joined = words[i] + words[i + 1]
                 match = next((k for k in known if abs(len(k) - len(joined)) <= 1 and similar(joined, k, self.settings)), None)
                 if match and (words[i] in STOP or words[i + 1] in STOP or len(words[i]) > 2) and len(joined) >= 6:
@@ -452,6 +459,8 @@ class IntentRouter:
             add("where", 0.9, label="where is it (the book on the pad)", take_me=take_me)
         if best_title and not cand:
             add("title", best_title[1] * 0.9, isbn=isbn, label="title")
+        if take_me and any(c.intent == "where" and c.place is not None for c in cand):
+            cand = [c for c in cand if c.intent != "guide"]          # "guide me to Section 1": that place, not the book on the pad
         cand.sort(key=lambda c: (-c.confidence, PRIORITY.index(c.intent)))
         # a "where" that is only the topic/interest of a recommendation is not a place question
         if any(c.intent == "recommend" and c.interest for c in cand):

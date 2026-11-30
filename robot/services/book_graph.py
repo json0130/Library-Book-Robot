@@ -567,13 +567,13 @@ class BookGraph:
         "science fiction": a section named in the words (the longest name wins, so "science fiction" is not
         "science"), else the shelf holding most books on a topic they name. None if neither. Plain dicts and the
         shelves/topics already loaded: nothing about visitors."""
-        stems = {stem(w) for w in words_of(text)}
+        stems = {stem(w) for w in words_of(text)} | numbers_in(text)
         sections: dict[str, list] = {}
         for shelf in self.shelves.values():
             if shelf.section:
                 sections.setdefault(shelf.section, []).append(shelf)
         named = [(len(name.split()), name) for name in sections
-                 if {stem(w) for w in words_of(name)} <= stems]
+                 if {stem(w) for w in words_of(name)} | numbers_in(name) <= stems]   # "Section 1" needs its 1, not just "section"
         if named:
             name = max(named)[1]
             shelves = sorted(sections[name], key=lambda s: s.id)
@@ -717,6 +717,20 @@ class BookGraph:
             return value, ""
         terms = self.embedder.shared_terms(a, b, 3)
         return value, "similar descriptions" + (f" (both mention {natural_join(terms)})" if terms else "")
+
+
+NUMBER_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}
+
+
+def numbers_in(text: str) -> set:
+    """The numbers in the words, as digits ("section one" and "section 1" both give {"1"}): words_of() leaves them out."""
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", str(text).lower()):
+        if w.isdigit():
+            out.add(str(int(w)))
+        elif w in NUMBER_WORDS:
+            out.add(NUMBER_WORDS[w])
+    return out
 
 
 def words_of_text(text: str) -> str:

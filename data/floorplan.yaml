@@ -11,8 +11,9 @@ floors:
     # The robot's own map of the lab (display/ui/maps/lab_lidar.json, made with tools/map_to_plan.py from the LiDAR map
     # turtlebot/run_lidar_mapping.sh saved as maps/remap2 on 2026-11-17, started on the station facing the right-hand wall, so the
     # station is (0, 0) facing +x; it agrees with the first map of 2026-11-05 to 5 degrees and 0.2 m) is drawn under this floor,
-    # in the map frame: x to the right, y UP, so x0/y0 are the lowest x and y. The sections and landmarks below are placeholders
-    # until the real shelves are surveyed (tools/teach_poses.py). lab.json is the older RTAB-Map picture, in that map's own frame.
+    # in the map frame: x to the right, y UP, so x0/y0 are the lowest x and y. Fiction and Section 1 are the lab's real shelf areas
+    # (the robot guides to both: data/shelves.csv 1-FIC-A, 1-S1-A); the landmarks (lift, toilets, help desk...) are still
+    # placeholders. lab.json is the older RTAB-Map picture, in that map's own frame.
     x0: -8.0
     y0: -3.8
     width: 12.1
@@ -20,7 +21,7 @@ floors:
     base_map: lab_lidar
     sections:
       - {name: Fiction, x: -0.35, y: 4.00, w: 1.80, h: 1.90}
-      - {name: Section 1, x: -5.00, y: 4.70, w: 1.55, h: 1.40}
+      - {name: Section 1, x: -5.00, y: 4.20, w: 1.55, h: 1.90}   # the shelves (y 4.7-6.1) and the floor in front of them, where the robot stops
     landmarks:
       - {kind: lift, name: Lift, x: -5.0, y: 1.5}
       - {kind: help_desk, name: Help desk, x: 1.0, y: 2.3}

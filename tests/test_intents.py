@@ -188,3 +188,23 @@ class RepairTest(unittest.TestCase):
             run(app, UserUtterance("how tall is the Eiffel tower?"))
         self.assertFalse(app.dialogue.session.repair)
         self.assertEqual(app.dialogue.session.misses, 0)
+
+
+class NumberedPlaceTest(unittest.TestCase):
+    def test_a_number_is_not_glued_to_the_word_before_it(self):
+        r = router()
+        self.assertEqual(r.rejoin(normalise("section 1").split()), ["section", "1"])
+
+    def test_number_words_become_digits_only_after_a_place_word(self):
+        self.assertEqual(normalise("take me to section one"), "take me to section 1")
+        self.assertEqual(normalise("what is on level two"), "what is on level 2")
+        self.assertEqual(normalise("another one"), "another one")
+        self.assertEqual(normalise("one more book"), "one more book")
+
+    def test_guide_me_to_a_place_is_that_place_but_guide_me_alone_is_still_a_guide(self):
+        r = router()
+        for said in ("guide me to section 1", "lead me to section 1", "walk me to the fiction section"):
+            top = r.route(said, state="OFFER").candidates[0]
+            self.assertEqual((top.intent, top.take_me), ("where", True), said)
+        self.assertEqual(r.route("guide me", state="OFFER").candidates[0].intent, "guide")
+        self.assertEqual(r.route("take me there", state="ANYTHING_ELSE").candidates[0].intent, "guide")
