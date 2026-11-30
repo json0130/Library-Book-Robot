@@ -73,8 +73,48 @@ class FreeFloor:
         return self.grid[i, j] >= self.free_above
 
 
+def distance_to(area: dict, x: float, y: float) -> float:
+    """Metres from (x, y) to the area (0 inside it)."""
+    if "rect" in area:
+        x1, y1, x2, y2 = area["rect"]
+        return math.hypot(max(min(x1, x2) - x, 0.0, x - max(x1, x2)), max(min(y1, y2) - y, 0.0, y - max(y1, y2)))
+    cx, cy, r = area["circle"]
+    return max(0.0, math.hypot(x - cx, y - cy) - r)
+
+
+def level_of(area: dict, levels: dict) -> float:
+    return float(levels[area["level"]]) if isinstance(area["level"], str) else float(area["level"])
+
+
+def smooth_points(cfg: dict, floor: FreeFloor) -> list:
+    """[(x, y, dB, nearest area)] over the whole `fill` rectangle: a weighted blend of the areas' levels and the background."""
+    levels, step, fill = cfg["levels"], float(cfg.get("spacing_m", 0.25)), cfg["fill"]
+    sigma = float(fill.get("sigma_m", 1.0))
+    bg = cfg.get("background") or {}
+    bg_level, bg_weight = float(bg.get("level", 50.0)), float(bg.get("weight", 0.0))
+    x1, y1, x2, y2 = fill["rect"]
+    out = []
+    for i in range(int(math.floor(min(x1, x2) / step)), int(math.ceil(max(x1, x2) / step))):
+        for j in range(int(math.floor(min(y1, y2) / step)), int(math.ceil(max(y1, y2) / step))):
+            x, y = round((i + 0.5) * step, 3), round((j + 0.5) * step, 3)
+            if not floor.free(x, y):
+                continue
+            total, weight, nearest = bg_level * bg_weight, bg_weight, (float("inf"), "background")
+            for area in cfg["areas"]:
+                d = distance_to(area, x, y)
+                w = float(area.get("weight", 1.0)) * math.exp(-d * d / (2 * sigma * sigma))
+                total += w * level_of(area, levels)
+                weight += w
+                nearest = min(nearest, (d, area["name"]))
+            out.append((x, y, round(total / weight, 1) if weight else bg_level, nearest[1]))
+    return out
+
+
 def staged_points(cfg: dict, floor: FreeFloor) -> list:
-    """[(x, y, dB, area name)]: one per spacing on open floor; where areas overlap, the later one wins."""
+    """[(x, y, dB, area name)]: with `fill`, the whole room blended smoothly (smooth_points); without it, one point per
+    spacing inside each area at exactly its level (where areas overlap, the later one wins)."""
+    if cfg.get("fill"):
+        return smooth_points(cfg, floor)
     levels, step = cfg["levels"], float(cfg.get("spacing_m", 0.25))
     points: dict = {}
     for area in cfg["areas"]:
@@ -142,8 +182,10 @@ def main(argv=None) -> int:
     points = staged_points(cfg, floor)
     per_point = int(cfg.get("readings_per_point", 20))
     for area in cfg["areas"]:
-        n = sum(1 for p in points if p[3] == area["name"])
-        print(f"  {area['name']}: {area['level']} ({cfg['levels'].get(area['level'], area['level'])} dB), {n} points")
+        mine = [p[2] for p in points if p[3] == area["name"]]
+        inside_ = [p[2] for p in points if distance_to(area, p[0], p[1]) == 0]
+        print(f"  {area['name']}: {area['level']} ({level_of(area, cfg['levels']):g} dB): inside {min(inside_, default=0):g}-{max(inside_, default=0):g} dB,"
+              f" {len(mine)} points nearest to it")
     if floor.grid is None:
         print(f"  (no LiDAR map at {args.map}: points everywhere in the areas, not only on open floor)")
     if args.check:

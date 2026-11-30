@@ -435,10 +435,21 @@ class DemoSoundMapTest(unittest.TestCase):
         self.assertTrue(calibrated)
         self.assertEqual(sorted(v for _, _, v in rows), [64.0, 64.5, 65.0, 65.5, 66.0])
 
-    def test_the_shipped_demo_config_has_the_four_areas(self):
+    def test_the_shipped_demo_map_is_smooth_and_each_area_reads_as_asked(self):
+        """2026-11-30: Fiction and the station loud, the way between them medium, Section 1 quiet, changing gradually."""
         from robot.config import ROOT
+        from tools import demo_sound_map as demo
         import yaml
         cfg = yaml.safe_load((ROOT / "config" / "sound_demo.yaml").read_text())
-        levels = {a["name"]: cfg["levels"][a["level"]] for a in cfg["areas"]}
-        self.assertEqual(levels, {"between station and Fiction": 53, "station": 65, "Fiction": 65, "Section 1": 42})
-        self.assertGreaterEqual(65, 60)                   # loud is at or above the robot's common_above_db
+        pts = demo.staged_points(cfg, demo.FreeFloor(Path("/nonexistent.yaml")))
+        def core(name):
+            area = next(a for a in cfg["areas"] if a["name"] == name)
+            return [v for x, y, v, _ in pts if demo.distance_to(area, x, y) == 0]
+        self.assertGreaterEqual(min(core("station")) + 0.5, 60)          # loud: the robot's common_above_db is 60
+        self.assertGreaterEqual(min(core("Fiction")) + 0.5, 60)
+        self.assertTrue(all(45 < v < 60 for v in core("between station and Fiction")))
+        self.assertLessEqual(max(core("Section 1")), 45)                 # quiet: quiet_below_db is 45
+        by = {(x, y): v for x, y, v, _ in pts}
+        steps = [abs(v - by[(round(x + 0.25, 3), y)]) for (x, y), v in by.items() if (round(x + 0.25, 3), y) in by]
+        self.assertLessEqual(max(steps), 3.5)                            # no jump of more than 3.5 dB per 25 cm (the steepest:
+        #   between Section 1 and Fiction, 23 dB apart over 3 m)

@@ -56,4 +56,6 @@ noise:
       # The 2026-11-18 survey (same microphone, on the Dell) is left out: its 50-52 dB near the station would outvote the staged
       # "loud" there. To use it again:  - {path: run_data/noise_log.csv, odom_to_map: [19.1, -0.09, -0.09], until_s: 450}
       #   (the odometry-frame log, turned onto the map and cut where the survey ended: reproduces that day's map exactly)
-      - path: run_data/noise_log_jetson.csv
+      # The Jetson's own readings are still logged (noise.mic.log above) but not drawn while the staged demo map is used: the real
+      # room is quieter than the staged one (about 47 dB at the station on 2026-11-30) and would dent it where the robot stood.
+      # To draw real readings again:   - path: run_data/noise_log_jetson.csv
