@@ -100,7 +100,7 @@ class TableTest(unittest.TestCase):
         self.assertEqual(SPEC.children("ENGAGED"),
                          ["GREET", "OFFER", "AWAIT_BOOK", "SCAN", "STORE", "ANSWER", "RECOMMEND", "ANYTHING_ELSE",
                           "FAREWELL"])
-        self.assertEqual([n for n in SPEC.states if SPEC.parent(n) is None], ["IDLE", "ENGAGED", "RETURNING"])
+        self.assertEqual([n for n in SPEC.states if SPEC.parent(n) is None], ["IDLE", "ENGAGED", "PATROL", "RETURNING"])
         self.assertEqual(set(SPEC.children("RETURNING")), {"PLAN", "NAVIGATING", "AT_SHELF", "ANNOUNCE", "HOMING"})
 
     def test_the_zone_and_the_fixed_mode_are_not_states(self):
@@ -108,7 +108,8 @@ class TableTest(unittest.TestCase):
             self.assertNotIn(name.lower(), ("quiet", "common", "fixed"))
 
     def test_every_timer_is_a_documented_config_key(self):
-        defaults = {"timeouts": TIMEOUTS_DEFAULTS, "returning": RETURNING_DEFAULTS, "storage": STORAGE_DEFAULTS}
+        from robot.config import PATROL_DEFAULTS
+        defaults = {"timeouts": TIMEOUTS_DEFAULTS, "returning": RETURNING_DEFAULTS, "storage": STORAGE_DEFAULTS, "patrol": PATROL_DEFAULTS}
         for state in SPEC.states.values():
             for timer in state.timers:
                 if timer.seconds == "t_farewell":
@@ -803,10 +804,13 @@ class HoldBooksForTestingTest(unittest.TestCase):
     def setUp(self):
         quiet_logs(self)
 
-    def test_with_the_configured_auto_start_off_returned_books_stay_in_storage(self):
+    def test_with_auto_start_off_returned_books_stay_in_storage(self):
+        """config/robot.yaml has it ON since 2026-12-01 (the demo: a returned book goes to its shelf once the visitor leaves);
+        off, the books wait for the operator."""
         from robot.config import load_config
-        self.assertFalse(load_config().returning["auto_start"])
-        app = watch(make_app())                                                    # the real config
+        self.assertTrue(load_config().returning["auto_start"])
+        app = watch(make_app())
+        app.dialogue.settings.returning["auto_start"] = False
         run(app, PersonEngaged(), UserChoice("return"), BookPlaced(), scanned(MARTIAN), BookDropped(),
             UserUtterance("no thanks"))
         advance(app, 120)
@@ -983,7 +987,7 @@ class NextActionsAndLayoutTest(unittest.TestCase):
         run(app, PersonEngaged())
         info = app.state_info()
         self.assertEqual(info["state"], "ENGAGED.OFFER")
-        self.assertEqual([name for name, _ in info["tree"]], ["IDLE", "ENGAGED", "RETURNING"])
+        self.assertEqual([name for name, _ in info["tree"]], ["IDLE", "ENGAGED", "PATROL", "RETURNING"])
         self.assertTrue(info["next"])
 
     def test_the_screen_follows_the_state_in_both_zones_without_anyone_choosing_a_view(self):
@@ -1127,3 +1131,103 @@ class OperatorGotoTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PatrolTest(unittest.TestCase):
+    """The demo of 2026-12-01: after Start the robot goes station -> Fiction -> Section 1 -> station and round again; a face stops
+    it for a visit; a returned book goes to its shelf once the visitor leaves; then the rounds go on."""
+
+    def setUp(self):
+        quiet_logs(self)
+        self.app = new_app()
+        d = self.app.dialogue
+        d.settings.patrol.update(enabled=True, route=["station", "Fiction", "Section 1"], idle_wait_s=5, dwell_s=8, max_failures=3)
+        d.settings.returning["sim_drive_s"] = 6
+
+    def start(self):
+        run_async(self.app.dialogue.set_patrol(True))
+
+    def goals(self):
+        return [(round(n.x, 2), round(n.y, 2)) for n in self.app.nav]
+
+    def test_start_sets_off_and_goes_round_the_route(self):
+        self.start()
+        self.assertEqual(self.app.dialogue.state, "PATROL.PATROL_DRIVE")
+        advance(self.app, 6)                                               # the simulated drive
+        self.assertEqual(self.app.dialogue.state, "PATROL.PATROL_PAUSE")
+        for _ in range(3):
+            advance(self.app, 8)                                           # stand at the stop
+            advance(self.app, 6)                                           # drive to the next
+        self.assertEqual(self.goals(), [(-0.14, 4.46), (-4.2, 4.4), (0.0, 0.0), (-0.14, 4.46)])
+
+    def test_without_patrol_enabled_start_stays_idle(self):
+        self.app.dialogue.settings.patrol["enabled"] = False
+        self.start()
+        advance(self.app, 60)
+        self.assertEqual((self.app.dialogue.state, self.app.nav), ("IDLE", []))
+
+    def test_a_face_stops_the_drive_and_after_the_visit_it_goes_on_to_the_same_stop(self):
+        self.start()
+        advance(self.app, 3)                                               # half way to Fiction
+        run(self.app, PersonEngaged())
+        self.assertTrue(self.app.dialogue.state.startswith("ENGAGED"))
+        self.assertIn("Hello! My name is Stuart.", self.app.said)
+        run(self.app, UserUtterance("no thanks, that's all"))
+        advance(self.app, 30)                                              # goodbye, then IDLE, then idle_wait_s
+        self.assertTrue(self.app.dialogue.state.startswith("PATROL"), self.app.dialogue.state)
+        self.assertEqual(self.goals()[:2], [(-0.14, 4.46), (-0.14, 4.46)])  # Fiction again: it never got there
+
+    def test_a_returned_book_goes_to_its_shelf_after_the_visit_then_home_then_the_rounds_go_on(self):
+        self.start()
+        advance(self.app, 3)
+        run(self.app, PersonEngaged(), UserChoice("return"), BookPlaced(), scanned(MARTIAN), BookDropped(),
+            UserUtterance("no thanks"))
+        advance(self.app, 3 + 10 + 1)                                      # goodbye and the auto-start delay
+        self.assertTrue(self.app.dialogue.state.startswith("RETURNING"), self.app.dialogue.state)
+        for _ in range(6):
+            advance(self.app, 6)
+        self.assertEqual(len(self.app.dialogue.storage), 0)                # the book is back on its shelf
+        advance(self.app, 10)
+        self.assertTrue(self.app.dialogue.state.startswith("PATROL"), self.app.dialogue.state)
+        after_home = self.goals()[self.goals().index((0.0, 0.0)) + 1:]
+        self.assertEqual(after_home[0], (-0.14, 4.46))                     # from the station: Fiction next
+        self.assertIn((1.0, 6.0), self.goals())                            # The Martian's shelf 2-SF-C was visited
+
+    def test_stop_ends_the_patrol(self):
+        self.start()
+        advance(self.app, 3)
+        run_async(self.app.dialogue.set_patrol(False))
+        self.assertEqual(self.app.dialogue.state, "IDLE")
+        before = len(self.app.nav)
+        advance(self.app, 60)
+        self.assertEqual(len(self.app.nav), before)
+
+    def test_unreachable_stops_are_skipped_and_too_many_in_a_row_stop_the_patrol(self):
+        self.start()
+        d = self.app.dialogue
+        for _ in range(2):                                                 # Fiction: tried twice, skipped
+            run_async(d.fsm.dispatch("nav_failed", None, "sensor"))
+        self.assertEqual(d.state, "PATROL.PATROL_PAUSE")
+        advance(self.app, 8)
+        for _ in range(4):                                                 # Section 1, then the station: skipped too
+            run_async(d.fsm.dispatch("nav_failed", None, "sensor"))
+            if d.state == "PATROL.PATROL_PAUSE":
+                advance(self.app, 8)
+        self.assertEqual((d.state, d.patrol_on), ("IDLE", False))
+        before = len(self.app.nav)
+        advance(self.app, 60)
+        self.assertEqual(len(self.app.nav), before)
+
+    def test_the_operator_start_button_starts_the_patrol(self):
+        said = []
+        op = Operator(self.app, said.append)
+        self.app.active = False
+        self.assertTrue(run_async(op.run("system", "start")))
+        self.assertEqual(self.app.dialogue.state, "PATROL.PATROL_DRIVE")
+        self.assertTrue(any("patrolling: the station -> the Fiction section -> the Section 1 section" in s for s in said), said)
+        self.assertTrue(run_async(op.run("system", "stop")))
+        self.assertEqual((self.app.dialogue.state, self.app.dialogue.patrol_on), ("IDLE", False))
+
+
+def run_async(coro):
+    return asyncio.run(coro)

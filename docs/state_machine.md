@@ -41,6 +41,12 @@ state ENGAGED {
     FAREWELL --> GREET: PersonEngaged / begin_session
     FAREWELL --> GREET: Utterance / begin_session_from_text
 }
+state PATROL {
+    [*] --> PATROL_DRIVE
+    PATROL_DRIVE --> PATROL_PAUSE: arrived [arrival_current] / patrol_arrived
+    PATROL_DRIVE --> PATROL_PAUSE: nav_failed [patrol_can_go_on] / skip_patrol_stop
+    PATROL_PAUSE --> PATROL_DRIVE: dwelt
+}
 state RETURNING {
     [*] --> PLAN
     PLAN --> NAVIGATING: planned [has_stops]
@@ -55,12 +61,19 @@ state RETURNING {
     AT_SHELF --> ANNOUNCE: PersonNearbyBusy
     HOMING --> PLAN: replan
 }
+IDLE --> PATROL: patrol [patrol_ready] / start_patrol
     IDLE --> GREET: PersonEngaged / begin_session
     IDLE --> SCAN: BookPlaced / begin_session_with_book
     IDLE --> GREET: Utterance / begin_session_from_text
     FAREWELL --> RETURNING: timeout [resume_paused] / resume_returning (history)
     FAREWELL --> RETURNING: timeout [auto_return] / start_returning
     FAREWELL --> IDLE: timeout
+    PATROL --> GREET: PersonEngaged / pause_patrol
+    PATROL --> SCAN: BookPlaced / pause_patrol_for_book
+    PATROL --> GREET: Utterance / pause_patrol_for_text
+    PATROL --> IDLE: patrol_blocked / leave_patrol
+    PATROL --> IDLE: patrol_off / leave_patrol
+    PATROL_DRIVE --> IDLE: nav_failed / give_up_patrol
     RETURNING --> GREET: PersonEngaged / pause_returning
     RETURNING --> SCAN: BookPlaced / pause_returning_for_book
     ANNOUNCE --> RETURNING: announced (previous)
@@ -88,7 +101,7 @@ state RETURNING {
 
 | state | inside | waits | timers (config key) | what it does |
 |---|---|---|---|---|
-| IDLE |  |  |  | waiting; nobody is engaging |
+| IDLE |  |  | `patrol.idle_wait_s` → patrol | waiting; nobody is engaging |
 | ENGAGED |  |  |  | a visitor is here (composite, starts in GREET) |
 | GREET | ENGAGED |  |  | hello, once per person |
 | OFFER | ENGAGED | yes | `timeouts.offer_s` | return a book, ask about a book, or get a recommendation |
@@ -99,6 +112,9 @@ state RETURNING {
 | RECOMMEND | ENGAGED |  |  | from the book graph |
 | ANYTHING_ELSE | ENGAGED | yes | `timeouts.anything_else_s` | more help or done |
 | FAREWELL | ENGAGED |  | `timeouts.farewell_s`, plus `returning.auto_start_delay_s` when books are waiting | goodbye, then IDLE or RETURNING |
+| PATROL |  |  |  | going round the route while nobody is engaging (composite, starts in PATROL_DRIVE) |
+| PATROL_DRIVE | PATROL |  | `returning.sim_drive_s` → arrived, `returning.drive_timeout_s` → nav_failed | driving to the next stop (a timer in the simulator, NavArrived from the base) |
+| PATROL_PAUSE | PATROL |  | `patrol.dwell_s` → dwelt | standing at the stop |
 | RETURNING |  |  |  | putting the stored books back (composite, starts in PLAN) |
 | PLAN | RETURNING |  |  | group the stored books by shelf |
 | NAVIGATING | RETURNING |  | `returning.sim_drive_s` → arrived, `returning.drive_timeout_s` → nav_failed | driving to the next shelf (a timer in the simulator, NavArrived from the base) |
@@ -113,6 +129,8 @@ state RETURNING {
 | IDLE | PersonEngaged |  | GREET | begin_session |  |
 | IDLE | BookPlaced |  | SCAN | begin_session_with_book |  |
 | IDLE | Utterance |  | GREET | begin_session_from_text | speech means a person is here |
+| IDLE | patrol | patrol_ready | PATROL | start_patrol | started, nobody here |
+| IDLE | patrol | patrol_wanted | (stays) | patrol_later | the base cannot drive yet: try again later |
 | ENGAGED | PersonLeft | recently_active | (stays) | doubt_left | the camera lost them but they just spoke or tapped: wait for leave_grace_s of quiet |
 | ENGAGED | PersonLeft |  | FAREWELL |  |  |
 | ENGAGED | timeout | person_present | (stays) | keep_waiting | still there, just quiet: wait again, no goodbye |
@@ -163,6 +181,16 @@ state RETURNING {
 | FAREWELL | timeout | resume_paused | RETURNING (history) | resume_returning | after the delay |
 | FAREWELL | timeout | auto_return | RETURNING | start_returning | after the delay |
 | FAREWELL | timeout |  | IDLE |  |  |
+| PATROL | PersonEngaged |  | GREET | pause_patrol |  |
+| PATROL | BookPlaced |  | SCAN | pause_patrol_for_book |  |
+| PATROL | Utterance |  | GREET | pause_patrol_for_text |  |
+| PATROL | patrol_blocked |  | IDLE | leave_patrol | the base cannot drive: wait in IDLE |
+| PATROL | patrol_off |  | IDLE | leave_patrol |  |
+| PATROL_DRIVE | arrived | arrival_current | PATROL_PAUSE | patrol_arrived |  |
+| PATROL_DRIVE | nav_failed | can_retry | (stays) | retry_goal | a failed drive is tried once more |
+| PATROL_DRIVE | nav_failed | patrol_can_go_on | PATROL_PAUSE | skip_patrol_stop | then that stop is skipped |
+| PATROL_DRIVE | nav_failed |  | IDLE | give_up_patrol | patrol.max_failures in a row: stop patrolling |
+| PATROL_PAUSE | dwelt |  | PATROL_DRIVE |  |  |
 | RETURNING | PersonEngaged |  | GREET | pause_returning |  |
 | RETURNING | BookPlaced |  | SCAN | pause_returning_for_book |  |
 | PLAN | planned | has_stops | NAVIGATING |  |  |

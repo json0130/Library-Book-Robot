@@ -214,11 +214,12 @@ class Operator:
         """Start or stop the robot (the operator page's button). Stopping ends a visit quietly: back to IDLE, nobody in view. Books
         already stored stay, and a trip under way is stopped."""
         app = self.app
-        if app.active == on:
+        if app.active == on and app.dialogue.patrol_on == (on and bool(app.dialogue.settings.patrol.get("enabled"))):
             self.say(f"  already {'running' if on else 'stopped'}")
             return True
         app.active = on
         if not on:
+            await app.dialogue.set_patrol(False)                  # the patrol's goal is cancelled first
             await app.dialogue.reset()
             self.group_size, self.person_ids = 0, ()
             await self.context_changed()
@@ -226,6 +227,11 @@ class Operator:
             if counter is not None:
                 counter.forget()
         self.say("  running: faces are greeted, books are taken" if on else "  stopped: nobody is greeted until Start")
+        if on:
+            await app.dialogue.set_patrol(True)
+            if app.dialogue.patrol_on:
+                route = " -> ".join(s["name"] for s in app.dialogue.patrol_route())
+                self.say(f"  patrolling: {route} -> round again (patrol.route), {app.dialogue.settings.patrol.get('dwell_s')} s at each stop")
         app.show_state()
         return True
 

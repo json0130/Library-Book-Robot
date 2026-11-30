@@ -37,7 +37,7 @@ from robot.events import (ThinkingEnded, ThinkingStarted, BookFocused, BookIdent
 log = logging.getLogger("robot.screen")
 
 VIEWS = ("face", "book_card", "book_list", "directions", "options", "status")
-FACE_STATES = ("IDLE", "GREET", "FAREWELL", "PLAN")
+FACE_STATES = ("IDLE", "GREET", "FAREWELL", "PLAN", "PATROL_DRIVE", "PATROL_PAUSE")
 RETURNING_STATES = ("NAVIGATING", "AT_SHELF", "ANNOUNCE", "HOMING")
 CONTENT_STATES = ("OFFER", "AWAIT_BOOK", "ANSWER", "RECOMMEND", "ANYTHING_ELSE")
 MESSAGE_VIEWS = ("book_card", "book_list", "directions")     # content views that carry the robot's words in a quiet zone (`message`)
@@ -293,7 +293,7 @@ class ScreenComposer:
         self.repair = event.repair
         leaf = self.leaf
         self.thinking = False
-        if leaf in ("IDLE", "GREET") or (leaf == "FAREWELL"):
+        if leaf in ("IDLE", "GREET", "PATROL_DRIVE", "PATROL_PAUSE") or (leaf == "FAREWELL"):
             self.content, self.until, self.book, self.storing = None, None, None, None
         if leaf in ("SCAN", "AWAIT_BOOK"):
             self.content = None                       # a new book or a new question: what was shown is about something else

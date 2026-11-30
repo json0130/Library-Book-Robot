@@ -506,7 +506,7 @@ class DialogueViewsTest(unittest.TestCase):
 
     def test_the_state_machine_has_no_new_states(self):
         from robot.core.dialogue import SPEC
-        self.assertEqual(len(SPEC.states), 17)
+        self.assertEqual(len(SPEC.states), 20)          # + PATROL, PATROL_DRIVE, PATROL_PAUSE (2026-12-01): the face, like IDLE
 
 
 class CoversTest(unittest.TestCase):

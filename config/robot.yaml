@@ -124,9 +124,16 @@ storage:                  # the storage ring that holds returned books until the
   path: data/state/storage.json   # kept here so a restart does not lose the stored books (gitignored)
   sim_drop_s: 4           # simulated "the pad dropped the book"; 0 = wait for the operator's `dropped`
 
+patrol:                   # going round the lab while the robot is started and nobody is engaging (core/dialogue.py PATROL)
+  enabled: true
+  route: [station, Fiction, Section 1]   # then back to the station and round again; a section = its first shelf's stop
+  idle_wait_s: 5          # after Start, after a visit and after getting home: wait this long, then set off
+  dwell_s: 8              # stand at each stop this long (the microphone measures the room only while the robot stands still)
+  max_failures: 3         # this many stops in a row it could not reach: it stops patrolling and stays where it is
+
 returning:                # putting the stored books back
-  auto_start: false       # OFF for testing: returned books stay in storage. true = after a session ends with books in storage,
-                          # go and put them back by itself (the operator's `goto RETURNING` still starts a trip by hand)
+  auto_start: true        # after a session ends with books in storage, go and put them back by itself (false: they stay
+                          # in storage; the operator's `goto RETURNING` still starts a trip by hand)
   auto_start_delay_s: 10  # ...once nobody has engaged for this long
   sim_drive_s: 6          # simulated drive to a shelf (or home)
   sim_unload_s: 3         # simulated unload at a shelf

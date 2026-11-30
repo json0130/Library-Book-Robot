@@ -65,6 +65,14 @@ RETURNING_DEFAULTS = {
     "nav_retries": 1,               # with a real base: a failed drive is tried again this many times, then the shelf is skipped
 }
 
+PATROL_DEFAULTS = {
+    "enabled": False,               # while the robot is started and nobody is engaging, go round `route` (core/dialogue.py PATROL)
+    "route": ["station"],           # stops in order, then round again: "station" or a section name (its first shelf's pose)
+    "idle_wait_s": 5,               # in IDLE this long (after Start, after a visit, after getting home) before setting off
+    "dwell_s": 8,                   # stand still at each stop this long (the Jetson's microphone measures the room only then)
+    "max_failures": 3,              # this many stops in a row it could not reach: stop patrolling (the operator page says so)
+}
+
 NAVIGATION_DEFAULTS = {
     "backend": "sim",               # sim: the drive is a timer (returning.sim_drive_s); turtlebot: the Dell on the base (docs/robot_link.md)
 }
@@ -188,6 +196,10 @@ class Config:
     @property
     def returning(self) -> dict:
         return self.section("returning", RETURNING_DEFAULTS)
+
+    @property
+    def patrol(self) -> dict:
+        return self.section("patrol", PATROL_DEFAULTS)
 
     @property
     def storage(self) -> dict:

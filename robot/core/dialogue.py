@@ -12,6 +12,12 @@ docs/state_machine.md for the diagram, generated from the table below).
       RECOMMEND      recommend from the book graph, by the book on the pad or by a spoken or typed interest
       ANYTHING_ELSE  "anything else?": more help, done, or a follow-up
       FAREWELL       goodbye (silent in a quiet zone: eyes and light only), then IDLE or on to RETURNING
+    PATROL      the robot is started and nobody is engaging: go round patrol.route (station, Fiction, Section 1, round
+                again), standing at each stop for patrol.dwell_s. A person engaging, speaking or placing a book stops the drive
+                and starts a visit; afterwards (and after a returning trip, home) it carries on with the stop it was going to
+      PATROL_DRIVE   driving to the next stop (a failed drive is tried once more, then skipped; patrol.max_failures in a row
+                     and it stops patrolling)
+      PATROL_PAUSE   standing at the stop
     RETURNING   putting the stored books back on their shelves
       PLAN           group the stored books by shelf (book_graph.locate) into a queue
       NAVIGATING     drive to the next shelf (NavigationRequested goes to the base; with the sim backend a timer ends the
@@ -50,8 +56,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
-from robot.config import (ENGAGEMENT_DEFAULTS, INTENT_DEFAULTS, RETURNING_DEFAULTS, SCREEN_DEFAULTS, STORAGE_DEFAULTS,
-                          TIMEOUTS_DEFAULTS)
+from robot.config import (ENGAGEMENT_DEFAULTS, INTENT_DEFAULTS, PATROL_DEFAULTS, RETURNING_DEFAULTS, SCREEN_DEFAULTS,
+                          STORAGE_DEFAULTS, TIMEOUTS_DEFAULTS)
 from robot.core.fsm import Event, History, Machine, MachineSpec, Previous, StateDef, Timer, Transition
 from robot.core.storage import ShelfStop, Storage, StoredBook, shown_slot
 from robot.events import (ThinkingEnded, ThinkingStarted, BookDropped, BookFocused, BookIdentified, BookPlaced, ChoicesOffered, ExpressionRequested,
@@ -265,7 +271,7 @@ def location_of(book: BookIdentified) -> Location:
 # ---------------------------------------------------------------------------------------------- the table
 S = StateDef
 STATES = [
-    S("IDLE", enter=("enter_idle",), doc="waiting; nobody is engaging"),
+    S("IDLE", enter=("enter_idle",), timers=(Timer("t_patrol_wait", "patrol"),), doc="waiting; nobody is engaging"),
     S("ENGAGED", initial="GREET", exit=("exit_engaged",), doc="a visitor is here"),
     S("GREET", parent="ENGAGED", enter=("enter_greet",), doc="hello, once per person"),
     S("OFFER", parent="ENGAGED", enter=("enter_offer",), timers=(Timer("t_offer"),), waiting=True,
@@ -284,6 +290,12 @@ STATES = [
       waiting=True, doc="more help or done"),
     S("FAREWELL", parent="ENGAGED", enter=("enter_farewell",), timers=(Timer("t_farewell"),),
       doc="goodbye, then IDLE or RETURNING"),
+    S("PATROL", initial="PATROL_DRIVE", doc="going round the route while nobody is engaging"),
+    S("PATROL_DRIVE", parent="PATROL", enter=("enter_patrol_drive",),
+      timers=(Timer("t_drive", "arrived"), Timer("t_drive_limit", "nav_failed")),
+      doc="driving to the next stop (a timer in the simulator, NavArrived from the base)"),
+    S("PATROL_PAUSE", parent="PATROL", enter=("enter_patrol_pause",), timers=(Timer("t_patrol_dwell", "dwelt"),),
+      doc="standing at the stop"),
     S("RETURNING", initial="PLAN", doc="putting the stored books back"),
     S("PLAN", parent="RETURNING", enter=("enter_plan",), transient=True, doc="group the stored books by shelf"),
     S("NAVIGATING", parent="RETURNING", enter=("enter_navigating",),
@@ -304,6 +316,8 @@ TRANSITIONS = [
     T("IDLE", "PersonEngaged", "GREET", action="begin_session"),
     T("IDLE", "BookPlaced", "SCAN", action="begin_session_with_book"),
     T("IDLE", "Utterance", "GREET", action="begin_session_from_text", note="speech means a person is here"),
+    T("IDLE", "patrol", "PATROL", guard="patrol_ready", action="start_patrol", note="started, nobody here"),
+    T("IDLE", "patrol", None, guard="patrol_wanted", action="patrol_later", note="the base cannot drive yet: try again later"),
     # ---- ENGAGED: what applies to all its children (the children below shadow these where they need to)
     T("ENGAGED", "PersonLeft", None, guard="recently_active", action="doubt_left",
       note="the camera lost them but they just spoke or tapped: wait for leave_grace_s of quiet"),
@@ -365,6 +379,18 @@ TRANSITIONS = [
       note="after the delay"),
     T("FAREWELL", "timeout", "RETURNING", guard="auto_return", action="start_returning", note="after the delay"),
     T("FAREWELL", "timeout", "IDLE"),
+    # ---- PATROL
+    T("PATROL", "PersonEngaged", "GREET", action="pause_patrol"),
+    T("PATROL", "BookPlaced", "SCAN", action="pause_patrol_for_book"),
+    T("PATROL", "Utterance", "GREET", action="pause_patrol_for_text"),
+    T("PATROL", "patrol_blocked", "IDLE", action="leave_patrol", note="the base cannot drive: wait in IDLE"),
+    T("PATROL", "patrol_off", "IDLE", action="leave_patrol"),
+    T("PATROL_DRIVE", "arrived", "PATROL_PAUSE", guard="arrival_current", action="patrol_arrived"),
+    T("PATROL_DRIVE", "nav_failed", None, guard="can_retry", action="retry_goal", note="a failed drive is tried once more"),
+    T("PATROL_DRIVE", "nav_failed", "PATROL_PAUSE", guard="patrol_can_go_on", action="skip_patrol_stop",
+      note="then that stop is skipped"),
+    T("PATROL_DRIVE", "nav_failed", "IDLE", action="give_up_patrol", note="patrol.max_failures in a row: stop patrolling"),
+    T("PATROL_PAUSE", "dwelt", "PATROL_DRIVE"),
     # ---- RETURNING
     T("RETURNING", "PersonEngaged", "GREET", action="pause_returning"),
     T("RETURNING", "BookPlaced", "SCAN", action="pause_returning_for_book"),
@@ -401,7 +427,9 @@ EVENT_WHY = {"PersonLeft": "they walked away", "timeout": "nobody answered in ti
              "planned": "the shelves are planned", "arrived": "the drive ended (timer, or NavArrived from the base)", "unloaded": "the unload timer ended",
              "announced": "the announcement is over", "home": "the drive home ended", "full": "no free slot",
              "nav_failed": "the base could not get there (or took too long)",
-             "rejected": "not in the catalogue"}
+             "rejected": "not in the catalogue", "patrol": "idle long enough (patrol.idle_wait_s)",
+             "dwelt": "stood at the stop for patrol.dwell_s", "patrol_blocked": "the base cannot drive now",
+             "patrol_off": "the operator stopped the robot"}
 OPERATOR_FOR = {"PersonEngaged": ("engage", ""), "PersonNearbyBusy": ("busy", ""), "PersonLeft": ("leave", ""),
                 "BookPlaced": ("book", ""), "BookDropped": ("dropped", "")}
 GUARD_PICK = {"return_with_book": "return", "choice_return": "return", "ask_ready": "ask", "choice_ask": "ask",
@@ -416,7 +444,9 @@ GUARD_WHY = {"return_with_book": "a book is on the pad", "choice_return": "no bo
              "has_book": "a book is on the pad", "resume_paused": "a trip was paused: carry on at the same shelf",
              "auto_return": "books are in storage: start putting them back", "has_stops": "there are shelves to visit",
              "more_stops": "more shelves to visit", "arrival_current": "it is the goal that was sent (a timer always counts)",
-             "can_retry": "the drive may be tried again", "book_statement": "not a question: repeat the choices"}
+             "can_retry": "the drive may be tried again", "book_statement": "not a question: repeat the choices",
+             "patrol_ready": "started, patrolling, and the base can drive", "patrol_wanted": "patrolling, but the base cannot drive yet",
+             "patrol_can_go_on": "fewer than patrol.max_failures stops missed in a row"}
 
 SCREENS = {                          # state -> (layout, title): placeholder layouts, to be designed
     "IDLE": ("full_face", ""), "GREET": ("full_face", "Hello"), "OFFER": ("split", "How can I help?"),
@@ -426,6 +456,7 @@ SCREENS = {                          # state -> (layout, title): placeholder lay
     "FAREWELL": ("full_face", "Goodbye"), "PLAN": ("full_face", "Planning"),
     "NAVIGATING": ("split", "Returning books"), "AT_SHELF": ("split", "Putting books back"),
     "ANNOUNCE": ("split", "Excuse me"), "HOMING": ("full_face", "Heading home"),
+    "PATROL_DRIVE": ("full_face", ""), "PATROL_PAUSE": ("full_face", ""),
 }
 
 TIMER_SETTINGS = {                   # timer method -> (settings section, key)
@@ -433,6 +464,7 @@ TIMER_SETTINGS = {                   # timer method -> (settings section, key)
     "t_scan": ("timeouts", "scan_s"), "t_store": ("timeouts", "store_s"), "t_answer": ("timeouts", "answer_s"),
     "t_anything_else": ("timeouts", "anything_else_s"), "t_drive": ("returning", "sim_drive_s"),
     "t_drive_limit": ("returning", "drive_timeout_s"),
+    "t_patrol_wait": ("patrol", "idle_wait_s"), "t_patrol_dwell": ("patrol", "dwell_s"),
     "t_unload": ("returning", "sim_unload_s"), "t_announce": ("returning", "announce_s"),
     "t_sim_drop": ("storage", "sim_drop_s"),
 }
@@ -491,10 +523,11 @@ class Settings:
     engagement: dict = field(default_factory=lambda: dict(ENGAGEMENT_DEFAULTS))
     intents: dict = field(default_factory=lambda: dict(INTENT_DEFAULTS))
     screen: dict = field(default_factory=lambda: {**SCREEN_DEFAULTS, "greeting_hold_s": 0})     # no hold unless configured
+    patrol: dict = field(default_factory=lambda: {**PATROL_DEFAULTS, "route": list(PATROL_DEFAULTS["route"])})
 
     @classmethod
     def from_config(cls, cfg) -> "Settings":
-        return cls(cfg.timeouts, cfg.returning, cfg.storage, cfg.engagement, cfg.intents, cfg.screen)
+        return cls(cfg.timeouts, cfg.returning, cfg.storage, cfg.engagement, cfg.intents, cfg.screen, cfg.patrol)
 
 
 class Dialogue:
@@ -532,6 +565,9 @@ class Dialogue:
         self.returning_paused = False                       # a trip was interrupted and is waiting to resume
         self.interrupted_returning = False                  # the person who engaged interrupted a trip
         self.nav_goal_id: Optional[str] = None              # the goal being driven (turtlebot backend): NavArrived / NavFailed must carry it
+        self.patrol_on = False                              # the operator pressed Start and patrol.enabled: go round the route
+        self.patrol_index = 1                               # the stop it is going to next (0 is the station: it starts there)
+        self.patrol_failures = 0                            # stops in a row it could not reach
         self.nav_blocked: Optional[str] = None              # why the trip waits: the link is down, the base is not localised...
         self.nav_blocked_at = 0.0
         self.nav_held: Optional[str] = None                 # the base hit something (bumper): nothing is sent until the operator resumes
@@ -583,6 +619,13 @@ class Dialogue:
         """With a real base: a drive that has not ended after returning.drive_timeout_s has failed."""
         value = self.settings.returning.get("drive_timeout_s")
         return float(value) if self.real_base() and value else None
+
+    def t_patrol_wait(self, event):
+        """In IDLE: set off on the patrol after patrol.idle_wait_s (no timer when not patrolling)."""
+        return float(self.settings.patrol.get("idle_wait_s", 5)) if self.patrol_on else None
+
+    def t_patrol_dwell(self, event):
+        return float(self.settings.patrol.get("dwell_s", 8))
 
     def t_farewell(self, event) -> float:
         """The goodbye lasts farewell_s; when books are waiting to go back, it also holds the auto-start delay, and
@@ -1254,6 +1297,7 @@ class Dialogue:
         self.stops = []
         self.nav_goal_id, self.nav_blocked, self.nav_held = None, None, None
         self.fsm.forget("RETURNING")
+        self.patrol_index = self.patrol_after_station()
         log.info("[returning] all returned and home")
 
     def abandon_returning(self, event) -> None:
@@ -1284,6 +1328,122 @@ class Dialogue:
                                                       "t": round(time.time(), 1)}])[-10:]
             log.warning("[returning] SKIPPED shelf %s (%d book(s) stay in storage): %s", stop.shelf, len(stop.slots), reason)
         self.current_shelf, self.nav_goal_id = None, None
+
+    # ---- the patrol ----
+    def patrol_route(self) -> list:
+        """[{name, x, y, yaw}] for patrol.route: "station" is the floor plan's station (home), a section its first shelf with a pose.
+        A name that cannot be found is left out (logged once)."""
+        out = []
+        graph = getattr(self.finder, "graph", None) if self.finder is not None else None
+        for name in self.settings.patrol.get("route") or []:
+            if str(name).lower() in ("station", "home"):
+                home = self.home_pose()
+                out.append({"name": "the station", **home})
+                continue
+            shelves = sorted((sh for sh in (graph.shelves.values() if graph is not None else [])
+                              if sh.section.lower() == str(name).lower() and sh.has_pose), key=lambda sh: sh.id)
+            if shelves:
+                sh = shelves[0]
+                out.append({"name": f"the {sh.section} section", "x": sh.map_x, "y": sh.map_y, "yaw": sh.map_yaw})
+            elif name not in getattr(self, "_patrol_missing", set()):
+                self._patrol_missing = getattr(self, "_patrol_missing", set()) | {name}
+                log.warning("[patrol] %r in patrol.route is neither the station nor a section with a shelf pose: left out", name)
+        return out
+
+    def patrol_stop(self) -> Optional[dict]:
+        route = self.patrol_route()
+        return route[self.patrol_index % len(route)] if route else None
+
+    def patrol_after_station(self) -> int:
+        """The stop after the station: where the patrol goes next when it is (back) at the station."""
+        names = [str(n).lower() for n in self.settings.patrol.get("route") or []]
+        n = len(self.patrol_route()) or 1
+        return (names.index("station") + 1) % n if "station" in names else 0
+
+    async def set_patrol(self, on: bool) -> None:
+        """The operator's Start / Stop: go round the route (when patrol.enabled) or stop. Start in IDLE sets off at once."""
+        await self.start()
+        self.patrol_on = bool(on) and bool(self.settings.patrol.get("enabled", False))
+        if not self.patrol_on:
+            if self.fsm.is_in("PATROL"):
+                await self.fsm.dispatch("patrol_off", None, "operator")
+            return
+        self.patrol_failures = 0
+        if self.leaf == "IDLE":
+            await self.fsm.dispatch("patrol", None, "operator")
+
+    def patrol_wanted(self, event) -> bool:
+        return self.patrol_on and len(self.patrol_route()) >= 2
+
+    def patrol_ready(self, event) -> bool:
+        """Patrolling, a route of two stops or more, and (with a real base) the base can drive now."""
+        if not self.patrol_wanted(event):
+            return False
+        return not self.real_base() or (self.out.nav.available() and not self.nav_held)
+
+    async def patrol_later(self, event) -> None:
+        """The base cannot drive yet (link down, not localised): look again after patrol.idle_wait_s."""
+        log.info("[patrol] the base cannot drive yet: trying again in %ss", self.settings.patrol.get("idle_wait_s", 5))
+        await self.fsm.rearm("IDLE", "patrol")
+
+    def start_patrol(self, event) -> None:
+        stop = self.patrol_stop()
+        log.info("[patrol] setting off to %s", stop["name"] if stop else "?")
+
+    async def enter_patrol_drive(self, event) -> None:
+        stop = self.patrol_stop()
+        if stop is None:
+            self.fsm.post("patrol_off")
+            return
+        self.show(f"On my rounds: going to {stop['name']}.")
+        self.nav_attempts = 0
+        await self.send_current_goal()
+
+    def patrol_arrived(self, event) -> None:
+        stop = self.patrol_stop()
+        log.info("[patrol] at %s", stop["name"] if stop else "?")
+        self.patrol_failures = 0
+        self.patrol_index = (self.patrol_index + 1) % max(1, len(self.patrol_route()))
+        self.nav_goal_id = None
+
+    def enter_patrol_pause(self, event) -> None:
+        self.show("On my rounds.")
+
+    def patrol_can_go_on(self, event) -> bool:
+        return self.patrol_failures + 1 < int(self.settings.patrol.get("max_failures", 3))
+
+    def skip_patrol_stop(self, event) -> None:
+        stop = self.patrol_stop()
+        self.out.nav.stop()
+        self.patrol_failures += 1
+        log.warning("[patrol] could not reach %s (%s): on to the next stop", stop["name"] if stop else "?",
+                    getattr(event.payload, "reason", "") or "timed out")
+        self.patrol_index = (self.patrol_index + 1) % max(1, len(self.patrol_route()))
+        self.nav_goal_id = None
+
+    def give_up_patrol(self, event) -> None:
+        self.out.nav.stop()
+        self.patrol_on = False
+        self.nav_goal_id = None
+        log.warning("[patrol] %d stops in a row could not be reached: patrolling stops (press Start again)",
+                    self.patrol_failures + 1)
+
+    def leave_patrol(self, event) -> None:
+        """Stopped, or the base cannot drive: the goal is cancelled; the stop it was going to stays the next one."""
+        self.stop_driving()
+
+    def pause_patrol(self, event) -> None:
+        self.stop_driving()
+        log.info("[patrol] someone engaged: stopping on the way to %s", (self.patrol_stop() or {}).get("name", "?"))
+        self.begin_session(event)
+
+    def pause_patrol_for_book(self, event) -> None:
+        self.stop_driving()
+        self.begin_session_with_book(event)
+
+    def pause_patrol_for_text(self, event) -> None:
+        self.stop_driving()
+        self.begin_session_from_text(event)
 
     # ---- entry and exit actions ----
     def show(self, text: str) -> None:
@@ -1490,7 +1650,12 @@ class Dialogue:
         now (link down, not localised) is waited for instead: the trip shows "Navigation unavailable" and goes on later."""
         if self.real_base() and not self.out.nav.available():
             link = getattr(self.out.nav, "link", None)
-            await self.block_navigation("not_localised" if link is not None and link.status != "lost" else "link_down")
+            reason = "not_localised" if link is not None and link.status != "lost" else "link_down"
+            if self.fsm.is_in("PATROL"):                   # a patrol does not wait on the road: back to IDLE, try again later
+                log.warning("[patrol] the base cannot drive (%s): waiting in IDLE", reason)
+                self.fsm.post("patrol_blocked")
+                return
+            await self.block_navigation(reason)
             return
         if self.publish is not None:
             await self.publish(NavigationRequested("", title, x, y, yaw, shelf=stop.shelf if stop else None,
@@ -1506,7 +1671,11 @@ class Dialogue:
             log.warning("[returning] held after %s: not driving until the operator resumes", self.nav_held)
             await self.progress("held", self.stops[0] if self.stops and not self.homing else None)
             return
-        if self.leaf == "HOMING" or (self.leaf == "ANNOUNCE" and self.homing):
+        if self.leaf == "PATROL_DRIVE":
+            stop = self.patrol_stop()
+            if stop is not None:
+                await self._navigate(f"patrol: {stop['name']}", stop["x"], stop["y"], stop["yaw"])
+        elif self.leaf == "HOMING" or (self.leaf == "ANNOUNCE" and self.homing):
             home = self.home_pose()
             await self._navigate("home", home["x"], home["y"], home["yaw"])
         elif self.stops:
@@ -1594,10 +1763,18 @@ class Dialogue:
         if event.reason in UNAVAILABLE_REASONS:            # nothing wrong with the shelf: the base cannot drive just now
             if self.fsm.is_in("RETURNING"):
                 await self.block_navigation(event.reason)
+            elif self.fsm.is_in("PATROL"):
+                self.nav_goal_id = None
+                await self.fsm.dispatch("patrol_blocked", event, "sensor")
             return
         if event.reason in HOLD_REASONS:                   # it hit something: no retry, no skipping on to the next shelf
             if self.fsm.is_in("RETURNING"):
                 await self.hold_navigation(event.reason)
+            elif self.fsm.is_in("PATROL"):                 # the patrol stops for good: a person checks the robot and presses Start
+                log.warning("[patrol] the base hit something (%s): patrolling stops", event.reason)
+                self.patrol_on = False
+                self.nav_goal_id = None
+                await self.fsm.dispatch("patrol_blocked", event, "sensor")
             return
         await self.base_finished("nav_failed", event)
 
@@ -1612,7 +1789,7 @@ class Dialogue:
         await self.base_finished("nav_failed", NavFailed(event.goal_id, event.reason or "cancelled"))
 
     async def base_finished(self, name: str, event) -> None:
-        if self.leaf in ("NAVIGATING", "HOMING"):
+        if self.leaf in ("NAVIGATING", "HOMING", "PATROL_DRIVE"):
             await self.fsm.dispatch(name, event, "sensor")
         elif self.leaf == "ANNOUNCE":
             self.pending_nav = (name, event)
@@ -1620,6 +1797,9 @@ class Dialogue:
     async def on_link_down(self, event: LinkDown) -> None:
         if self.real_base() and self.leaf in ("NAVIGATING", "HOMING", "ANNOUNCE") and self.nav_goal_id is not None:
             await self.block_navigation("link_down")
+        elif self.real_base() and self.fsm.is_in("PATROL"):
+            self.nav_goal_id = None
+            await self.fsm.dispatch("patrol_blocked", event, "sensor")
 
     async def on_link_up(self, event: LinkUp) -> None:
         await self.maybe_resume_navigation(force=True)
