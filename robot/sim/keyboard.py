@@ -117,9 +117,17 @@ class Sim:
         drive = f"{nav.get('status', 'idle')}" + (f" {nav['goal_id']} {nav['distance_left']} m left" if nav.get("status") == "active" else "")
         zone = info.get("zone") or {}
         noise = (zone.get("noise") or {}).get("median")
-        return (f"base:    link {info.get('status')}, at {where}{'' if info.get('localised') is not False else ' NOT localised'}, "
+        line = (f"base:    link {info.get('status')}, at {where}{'' if info.get('localised') is not False else ' NOT localised'}, "
                 f"drive {drive}, zone {zone.get('zone', '-')} by {zone.get('source', '-')}"
                 + (f" (area {zone['area']})" if zone.get("area") else "") + (f", noise median {noise} dB" if noise is not None else ""))
+        mic = info.get("noise") if self.app.mic_noise is not None else None
+        if mic and mic.get("overall") is not None:      # the Jetson's microphone (perception/mic_noise.py): the last reading
+            counts = mic.get("counts") or {}
+            line += (f"\n  mic:     {mic['overall']:g} {mic.get('unit', '')} now, "
+                     + (f"the robot's own ({', '.join(mic.get('busy') or [])}): not counted" if mic.get("robot_noise") else "the room's")
+                     + f" | {counts.get('room', 0)} room / {counts.get('robot_noise', 0)} robot's own readings, {counts.get('logged', 0)} logged"
+                     + (f" | WARNING: {mic['gain_warning']}" if mic.get("gain_warning") else ""))
+        return line
 
     async def context_changed(self) -> None:
         await self.op.context_changed()
