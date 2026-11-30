@@ -25,6 +25,7 @@
 #   --print-address    print the address it would bind to and exit
 
 import logging
+import math
 import os
 import queue
 import signal
@@ -246,6 +247,38 @@ class RosBackend(Backend):
         if getattr(p, "first_fix_service", None):
             threading.Thread(target=self._first_fix, name="first-fix", daemon=True).start()
         rospy.on_shutdown(self.restore_speed)
+
+    def relocalise(self, at_station):
+        """The Localise button: AMCL's no-motion update, or the station pose on /initialpose (as set_initial_pose.py at start)."""
+        service = getattr(self.p, "first_fix_service", None)
+        if not service:
+            raise Unsupported()
+        rospy = self.rospy
+        if at_station:
+            import set_initial_pose as sip
+            from geometry_msgs.msg import PoseWithCovarianceStamped
+            try:
+                x, y, yaw = sip.station_pose(sip.DEFAULT_FLOORPLAN)
+            except ValueError as exc:
+                raise Unavailable("no station pose: %s" % exc)
+            if getattr(self, "initialpose_pub", None) is None:
+                self.initialpose_pub = rospy.Publisher("/initialpose", PoseWithCovarianceStamped, queue_size=1, latch=True)
+                time.sleep(0.5)                                          # let AMCL connect to the new publisher
+            msg = PoseWithCovarianceStamped()
+            msg.header.frame_id = self.p["map_frame"]
+            msg.header.stamp = rospy.Time.now()
+            msg.pose.pose.position.x, msg.pose.pose.position.y = x, y
+            msg.pose.pose.orientation.z, msg.pose.pose.orientation.w = math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+            msg.pose.covariance = sip.covariance(0.15, math.radians(8.0))
+            self.initialpose_pub.publish(msg)
+            return "sent the station pose (%.2f, %.2f, %.2f rad) to AMCL" % (x, y, yaw)
+        from std_srvs.srv import Empty
+        try:
+            rospy.wait_for_service(service, timeout=2.0)
+            rospy.ServiceProxy(service, Empty)()
+        except Exception as exc:
+            raise Unavailable("%s did not answer: %s" % (service, exc))
+        return "asked AMCL to check where the robot is (no-motion update)"
 
     def _first_fix(self):
         from std_srvs.srv import Empty

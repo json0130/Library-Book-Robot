@@ -566,3 +566,35 @@ class MaxSpeedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LocaliseTest(unittest.TestCase):
+    """The operator's Localise button (POST /api/localise)."""
+
+    def test_a_check_asks_the_localiser_and_says_whether_it_was_localised(self):
+        core, backend, _ = make_core(localised=False)
+        status, body = core.handle_localise(False)
+        self.assertEqual((status, body["ok"], body["was_localised"], body["done"]), (200, True, False, "asked to check"))
+        self.assertEqual(backend.relocalised, [False])
+
+    def test_the_station_pose_is_refused_while_a_goal_is_driven(self):
+        core, backend, clock = make_core()
+        self.assertEqual(core.handle_goal("g1", 1.0, 2.0, 0.0)[1]["accepted"], True)
+        status, body = core.handle_localise(True)
+        self.assertEqual((status, body["error"]), (409, "busy"))
+        self.assertEqual(backend.relocalised, [])
+        self.assertEqual(core.handle_localise(False)[0], 200)          # a check is harmless even while driving
+
+    def test_the_station_pose_is_refused_while_the_wheels_turn(self):
+        core, backend, clock = make_core()
+        core.on_odom(1.0, 2.0, 0.5, 0.2, 0.0)
+        self.assertEqual(core.handle_localise(True)[0], 409)
+
+    def test_a_localiser_that_cannot_be_asked_or_does_not_answer(self):
+        core, backend, _ = make_core()
+        backend.relocalise_result = Unsupported()
+        self.assertEqual(core.handle_localise(False)[:1] + (core.handle_localise(False)[1]["error"],), (404, "not_found"))
+        backend.relocalise_result = Unavailable("no AMCL")
+        self.assertEqual(core.handle_localise(False)[1]["error"], "ros_unavailable")
+        backend.ok = False
+        self.assertEqual(core.handle_localise(False)[0], 503)

@@ -48,6 +48,8 @@ class Backend:
     def set_speaking(self, speaking: bool) -> None: pass                    # publish /robot_speaking
     def set_max_speed(self, m_s: float) -> float: raise Unsupported()       # returns what was applied
     def map_grid(self): return None                                         # (sequence number, rules.GridView) of the newest map, or None
+    def relocalise(self, at_station: bool) -> str: raise Unsupported()       # ask the localiser to check (or start again at the
+                                                                            # station); returns what was done, in words
 
 
 @dataclass
@@ -300,6 +302,30 @@ class LinkCore:
                 log.info("goal %s cancelled by the robot", g["goal_id"])
                 self._finish(g, "cancelled", "cancelled_by_client", stop=True)
             return 200, {"ok": True, "cancelled": bool(hit)}
+
+    def handle_localise(self, at_station: bool) -> Tuple[int, dict]:
+        """The operator's Localise button. at_station=False: ask the localiser to check where the robot is (AMCL: a no-motion
+        update; nothing moves, the estimate stays). at_station=True: start it again from the station pose (the robot must be
+        standing on its station): refused while a goal is being driven or the wheels turn. The answer to it arrives later, as a
+        localisation: the client watches `localised` in /api/state."""
+        with self.lock:
+            now = self.clock()
+            self._tick(now)
+            if not self._ros_ok():
+                return error(503, "ros_unavailable", "ROS is not running")
+            if at_station and self.goal is not None and self.goal["status"] == "active":
+                return error(409, "busy", "the robot is driving to a goal: stop it first")
+            if at_station and self.activity.moving(now):
+                return error(409, "busy", "the wheels are turning: wait until the robot stands still")
+            was = self._localised(now)
+        try:
+            done = self.b.relocalise(at_station)
+        except Unsupported:
+            return error(404, "not_found", "this localiser cannot be asked (AMCL only)")
+        except Unavailable as exc:
+            return error(503, "ros_unavailable", str(exc) or "the localiser does not answer")
+        log.info("localise (%s): %s", "at the station" if at_station else "check", done)
+        return 200, {"ok": True, "done": done, "at_station": at_station, "was_localised": was}
 
     def handle_heartbeat(self) -> Tuple[int, dict]:
         now = self.clock()

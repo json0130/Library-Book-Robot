@@ -178,6 +178,12 @@ class ServerTest(unittest.TestCase):
         status, body, _ = self.call("POST", "/api/max_speed", {"m_s": 0.6})
         self.assertEqual((status, body), (200, {"ok": True, "applied": 0.25}))
 
+    def test_localise(self):
+        status, body, _ = self.call("POST", "/api/localise", {"at_station": False})
+        self.assertEqual((status, body["ok"], body["at_station"]), (200, True, False))
+        status, body, _ = self.call("POST", "/api/localise", {"at_station": "yes"})
+        self.assertEqual((status, body["error"]), (400, "bad_request"))
+
     # ---- speed and robustness ----
     def test_answers_come_quickly_even_in_parallel(self):
         slowest = []

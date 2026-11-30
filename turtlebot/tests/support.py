@@ -28,6 +28,7 @@ class FakeBackend(Backend):
         self.speed_result = None            # an Exception to raise, or a number to answer
         self.speeds = []
         self.fail_send = False
+        self.relocalised, self.relocalise_result = [], None
 
     def ros_ok(self): return self.ok
     def battery(self): return self.battery_value
@@ -39,6 +40,11 @@ class FakeBackend(Backend):
     def cancel_goal(self): self.cancelled += 1
     def stop_base(self): self.stopped += 1
     def set_speaking(self, speaking): self.speaking_calls.append(speaking)
+    def relocalise(self, at_station):
+        self.relocalised.append(at_station)
+        if isinstance(self.relocalise_result, Exception):
+            raise self.relocalise_result
+        return "station pose sent" if at_station else "asked to check"
     def set_max_speed(self, m_s):
         self.speeds.append(m_s)
         if isinstance(self.speed_result, Exception):
