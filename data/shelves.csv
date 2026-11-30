@@ -4,6 +4,7 @@
 # map is surveyed; the shelf, section, floor and zone are the sample library's invented layout.
 shelf,section,floor,zone,map_x,map_y,map_yaw,description
 1-FIC-A,Fiction,1,common,-0.14,4.46,0.21,"Fiction, authors A-Z."
+1-S1-A,Section 1,1,common,-4.20,4.40,1.57,"Section 1, the shelves at the top left of the lab. Pose: in front of them, facing them (+y), 0.94 m from obstacles and 0.76 m from keepout zones on the LiDAR map of 2026-11-17."
 2-SF-A,Science Fiction,2,common,1.0,2.0,1.57,"Science fiction, authors A-F. TODO: placeholder pose, survey the real one."
 2-SF-B,Science Fiction,2,common,1.0,4.0,1.57,"Science fiction, authors G-O. TODO: placeholder pose, survey the real one."
 2-SF-C,Science Fiction,2,common,1.0,6.0,1.57,"Science fiction, authors P-Z. TODO: placeholder pose, survey the real one."

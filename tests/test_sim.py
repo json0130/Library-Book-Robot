@@ -156,7 +156,7 @@ class WhereAndGuideCommandsTest(unittest.TestCase):
     def test_reload_reads_the_data_files_again_and_survives_a_broken_file(self):
         sim, out = make_sim()
         run(sim, "reload")
-        self.assertIn("reloaded: 12 books, 7 shelves, 4 links", out.getvalue())
+        self.assertIn("reloaded: 12 books, 8 shelves, 4 links", out.getvalue())
         sim.app.finder.graph._sources = ("/nonexistent/catalog.csv", None, None, None)         # as if the file were broken
         run(sim, "reload", "where dune")
         self.assertIn("could not reload, keeping the old data", out.getvalue())

@@ -547,6 +547,12 @@ class FindAreaTest(unittest.TestCase):
         self.assertEqual((a.name, a.shelves), ("Science Fiction", ("2-SF-A", "2-SF-B", "2-SF-C")))   # not plain "Science"
         self.assertEqual(self.area("take me to science").name, "Science")
 
+    def test_a_numbered_section_needs_its_number(self):
+        """The lab's "Section 1" (2026-11-30): the word "section" alone must not pick it."""
+        self.assertEqual(self.area("where is the history section").name, "History")
+        self.assertEqual(self.area("take me to section 1").name, "Section 1")
+        self.assertEqual(self.area("take me to section one").name, "Section 1")
+
     def test_a_topic_finds_the_shelf_with_most_books_on_it(self):
         a = self.area("where are the astronomy books")
         self.assertEqual((a.kind, a.shelf.id), ("topic", "3-SCI-A"))
@@ -748,7 +754,7 @@ class LoadersTest(unittest.TestCase):
 
     def test_the_sample_files_load(self):
         shelves, links = load_shelves(ROOT / "data" / "shelves.csv"), load_links(ROOT / "data" / "curated_links.csv")
-        self.assertEqual(len(shelves), 7)
+        self.assertEqual(len(shelves), 8)
         self.assertTrue(all(s.has_pose and s.zone in ("quiet", "common") for s in shelves.values()))
         self.assertGreaterEqual(sum("TODO" in s.description for s in shelves.values()), len(shelves) - 2)   # placeholder poses are marked (teach_poses removes it from a shelf it taught)
         self.assertEqual({l.relation for l in links}, {"series_next", "librarian_pick", "related"})

@@ -357,6 +357,17 @@ class BookChoicesTest(unittest.TestCase):
         self.assertEqual((event.x, event.y, event.yaw), (1.0, 6.0, 1.57))
         self.assertIn(("navigate", {"x": 1.0, "y": 6.0, "yaw": 1.57}), app.actuators.nav.esp32.sent)   # the fake base logs it
 
+    def test_guide_me_to_a_section_of_the_lab_goes_there_not_to_the_book_on_the_pad(self):
+        """2026-11-30: "guide me to section 1" was taken as "guide me to this book", and "section 1" lost its number."""
+        for said in ("guide me to section 1", "lead me to section one", "can you take me to the section 1"):
+            app = self.offer()
+            events = self.navigation(app)
+            run(app, UserUtterance(said))
+            self.assertIn("Okay, follow me to the Section 1 section.", app.said[-1], said)
+            (event,) = events
+            self.assertEqual((event.shelf, event.section, event.floor, event.x, event.y, event.yaw),
+                             ("1-S1-A", "Section 1", 1, -4.2, 4.4, 1.57), said)
+
     def test_after_a_recommendation_the_offer_is_for_the_top_pick(self):
         app = self.offer(isbn=MARTIAN)
         events = self.navigation(app)
