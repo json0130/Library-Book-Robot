@@ -41,7 +41,7 @@ from robot.events import (BookDropped, BookPlaced, ContextChanged, PersonEngaged
 from robot.services.isbn import to_isbn13
 
 COMMANDS = ("state", "goto", "zone", "engage", "busy", "leave", "dropped", "unload", "pick", "book", "say", "listen", "reset", "screen", "system",
-            "drive", "stop", "resume")
+            "drive", "stop", "resume", "localise")
 PICKS = ("return", "ask", "recommend", "more", "guide", "done", "another", "surprise")
 ZONES = ("quiet", "common")
 GROUP_SIZES = {"alone": 1, "group": 3}
@@ -105,6 +105,57 @@ class Operator:
         self.note_id += 1
         self.app.operator_note = {"id": self.note_id, "text": text.strip()}
         self.app.show_state()
+
+    async def localise(self, arg: str = "") -> bool:
+        """localise [station]: the operator page's Localise button. Reaches the base at once (a lost link says what to check);
+        localised already: says where the robot is; else asks AMCL to check where it is (nothing moves), or with `station`
+        starts it again from the station pose (the robot must stand on its station), and waits up to 5 s for the answer."""
+        from robot.drivers.turtlebot_link import ApiError, LinkError
+        link = self.app.link
+        if link is None:
+            self.tell("  there is no base: start with --base turtlebot (the Dell on the TurtleBot)")
+            return False
+        station = arg.strip().lower() == "station"
+        loop = asyncio.get_running_loop()
+        if await loop.run_in_executor(None, link.poll_once) is None:           # connect now rather than at the next poll
+            self.tell(f"  the base does not answer (link {link.status}). On the Dell: is run_robot_link.sh running, its window "
+                      "still open? On the Jetson: is the tunnel up (run_data/logs/tunnel.log)? The link reconnects by itself "
+                      "as soon as the base answers; press Localise again then.")
+            return False
+
+        def where() -> str:
+            pose = link.pose or {}
+            return (f"at ({pose['x']:.2f}, {pose['y']:.2f}), facing {pose.get('yaw', 0.0):.2f} rad"
+                    if "x" in pose else "(no pose yet)")
+        if link.localised and not station:
+            self.tell(f"  localised: the robot is {where()}")
+            return True
+        if station and self.app.dialogue.nav_goal_id is not None:
+            self.tell(f"  the robot is on a trip of its own ({self.app.dialogue.state}); `stop` it first")
+            return False
+        try:
+            reply = await loop.run_in_executor(None, link.localise, station)
+        except ApiError as exc:
+            if exc.status == 404:
+                self.tell("  this Dell cannot be asked to localise: its stack is older than this robot (on the Dell: "
+                          "cd ~/lbr-dell && git pull, then start the stack again), or it localises with RTAB-Map")
+            else:
+                self.tell(f"  the base refused: {exc.detail or exc.error}")
+            return False
+        except LinkError as exc:
+            self.tell(f"  the base does not answer: {exc}")
+            return False
+        self.tell(f"  {reply.get('done', 'asked the base')}; waiting for AMCL...")
+        for _ in range(10):
+            await asyncio.sleep(0.5)
+            await loop.run_in_executor(None, link.poll_once)
+            if link.localised:
+                self.tell(f"  localised: the robot is {where()}")
+                return True
+        self.tell("  still NOT localised. " + (
+            "AMCL did not take the station pose: is the robot really standing on its station, facing its way?" if station else
+            "If the robot is standing on its station, press Localise again and answer OK to start AMCL from the station."))
+        return False
 
     def drive(self, arg: str) -> bool:
         """drive <x> <y> [yaw]: see the module docstring. False (with the reason said) when nothing was sent."""
@@ -275,6 +326,8 @@ class Operator:
             self.say(f"  screen: {update.view}")
         elif command == "drive":
             return self.drive(arg)
+        elif command == "localise":
+            return await self.localise(arg)
         elif command == "stop":
             return self.stop()
         elif command == "resume":

@@ -253,6 +253,7 @@
         <span id="pl-gobtns" class="gobtns"></span>
         <button id="pl-pick" title="then click the map where the robot should go (drag to also set which way it faces)">Pick a point on the map</button>
         <button id="pl-gobtn" class="on" disabled>Go</button>
+        <button id="pl-loc" title="check that the robot knows where it is on the map; if not, ask the base to localise it (nothing moves)">Localise</button>
         <button id="pl-gostop" class="danger">STOP</button>
       </div>
       <div id="pl-gostate" class="gostate">Choose a section, or pick a point on the map.</div>
@@ -1055,7 +1056,7 @@ function goRefresh() {
     : nav.status === "succeeded" ? "arrived" : nav.status === "failed" ? `failed: ${nav.reason || "?"}` : nav.status === "cancelled" ? `stopped (${nav.reason || "cancelled"})` : "";
   const target = t ? `Target: ${t.label}${t.yaw != null ? ` facing ${Math.round(((t.yaw * 180 / Math.PI) % 360 + 360) % 360)}°` : ""}.` : "Choose a section, or pick a point on the map.";
   el.textContent = !connected ? `${target}\nNot connected to the robot's base, so Go is off: start  python -m robot sim --base turtlebot --base-url http://127.0.0.1:8010  (ROBOT_LINK_TOKEN set, tunnel up).`
-    : !localised ? `${target}\nNOT LOCALISED: it will not drive.` : `${target}${where ? "  " + where : ""}`;
+    : !localised ? `${target}\nNOT LOCALISED: it will not drive. Press Localise.` : `${target}${where ? "  " + where : ""}`;
 }
 function goTargets() {
   const p = PL.plan, out = [];
@@ -1086,6 +1087,16 @@ $("pl-gobtn").onclick = () => {
   goRefresh();
 };
 $("pl-gostop").onclick = () => send("stop");
+// Localise: the robot program reaches the base at once and says what is wrong if it cannot; localised already, it says where the
+// robot is; not localised, it asks AMCL to check (nothing moves), or, if you say the robot is on its station, starts AMCL from there
+$("pl-loc").onclick = () => {
+  const l = PL.link || {}, connected = l.backend === "turtlebot" && l.status !== "lost";
+  const station = connected && l.localised === false && confirm("The robot is NOT localised.\n\nIs it standing on its station, facing the station's way?\n\n"
+    + "OK: start AMCL again from the station.\nCancel: only ask AMCL to check where the robot is (nothing moves).");
+  send("localise", station ? "station" : "");
+  PL.noteAt = Date.now(); PL.noteText = station ? "localising from the station..." : "localising...";
+  goRefresh();
+};
 // the robot's position: the read-only live feed (/pose.json, twice a second, works without the robot program) or, failing that, the robot program's
 function usePose() {
   const live = PL.live && PL.live.available ? PL.live.pose : null, p = live || PL.linkPose;

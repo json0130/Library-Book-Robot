@@ -321,6 +321,19 @@ class TurtleBotLink:
         self._read_nav(nav, requested)
         return state
 
+    def localise(self, at_station: bool = False) -> dict:
+        """POST /api/localise (docs/robot_link.md): ask AMCL to check where the robot is, or (at_station) start it again from the
+        station pose. Blocks up to 4 s. Raises LinkError; ApiError 404 = the Dell's stack is older or its localiser is not AMCL."""
+        try:
+            reply = self.http.request("POST", "/api/localise", {"at_station": bool(at_station)}, timeout_s=4.0)
+        except ApiError:
+            raise
+        except LinkError as exc:
+            self._failed(exc)
+            raise
+        self._ok()
+        return reply
+
     def fetch_state(self) -> dict:
         """The base's state, once, for tools (raises LinkError). Does not publish anything."""
         return self.http.get("/api/state")

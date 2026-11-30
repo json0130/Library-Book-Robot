@@ -106,6 +106,7 @@ class FakeBase:
         self.level = level if level is not None else (plan.station.level if plan is not None and plan.station else None)
         station = plan.station if plan is not None else None
         self.x, self.y, self.yaw = start or ((station.x, station.y, station.yaw) if station else (0.0, 0.0, 0.0))
+        self.station = (station.x, station.y, station.yaw) if station else (0.0, 0.0, 0.0)
         self.started = clock()
         self.unlocalised_until = self.started + float(unlocalised_for)
         self.ros_ok = True
@@ -332,6 +333,16 @@ class FakeBase:
                 self.speaking, self.speaking_until = False, self.wall() + SPEAKING_GRACE_S
         return {"ok": True}
 
+    def localise(self, at_station: bool) -> dict:
+        """The operator's Localise button: like AMCL answering at once, the fake base is localised from now on."""
+        was = self.localised
+        self.unlocalised_until = min(self.unlocalised_until, self.clock())
+        if at_station:
+            self.x, self.y, self.yaw = self.station
+        self.note("localise" + (" at the station" if at_station else ""))
+        return {"ok": True, "done": "the fake base " + ("starts again at the station" if at_station else "checked where it is"),
+                "at_station": at_station, "was_localised": was}
+
     def set_max_speed(self, m_s: float) -> Optional[dict]:
         if not self.max_speed_offered:
             return None
@@ -371,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
             if part.startswith("have="):
                 have = int(part[5:]) if part[5:].lstrip("-").isdigit() else None
         gets = {"/api/health": self.base.health, "/api/state": self.base.state, "/api/map": lambda: self.base.map_info(have)}
-        posts = {"/api/goal", "/api/cancel", "/api/speaking", "/api/heartbeat", "/api/max_speed"}
+        posts = {"/api/goal", "/api/cancel", "/api/speaking", "/api/heartbeat", "/api/max_speed", "/api/localise"}
         if path not in gets and path not in posts:
             return self.error(404, "not_found", path)
         if (method == "GET") != (path in gets):
@@ -433,6 +444,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.numbers(body, "t") is None:
                 return self.error(400, "bad_request", "t (a number) is needed")
             return self.reply(200, base.heartbeat())
+        if path == "/api/localise":
+            if not isinstance(body.get("at_station", False), bool):
+                return self.error(400, "bad_request", "at_station must be true or false")
+            return self.reply(200, base.localise(body.get("at_station", False)))
         if path == "/api/max_speed":
             nums = self.numbers(body, "m_s")
             if nums is None or nums[0] <= 0:
