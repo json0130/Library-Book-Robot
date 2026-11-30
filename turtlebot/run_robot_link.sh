@@ -80,9 +80,48 @@ warn() { echo -e "\e[1;31m!!! $*\e[0m"; }
 # a problem that stops a real start; --dry-run reports it and carries on so the whole plan is shown
 bail() { if [ $DRY -eq 1 ]; then warn "(dry run: carrying on)"; else exit 1; fi; }
 
+# Keep the Dell awake while the stack runs. On 2026-11-30 its lid was closed: it slept 20 h, and after it woke ROS's tf was
+# broken (the map pose 20 h old), so the robot stayed NOT LOCALISED until the stack was started again. A logind lock blocks sleep
+# and the lid (allowed from a terminal on the Dell's own screen; over ssh logind refuses it); failing that, the desktop's lid
+# action is set to "nothing" while the stack runs and put back afterwards (no sudo either way).
+SLEEP_LOCK_PID=""; LID_SAVED=""
+GSET="env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus gsettings"
+LID_KEYS="org.gnome.settings-daemon.plugins.power lid-close-ac-action|org.gnome.settings-daemon.plugins.power lid-close-battery-action"
+keep_awake() {
+    if systemd-inhibit --what=sleep:handle-lid-switch --mode=block true 2>/dev/null; then
+        systemd-inhibit --what=sleep:handle-lid-switch --mode=block --who=run_robot_link.sh \
+            --why="the TurtleBot stack is running: ROS breaks after a suspend" sleep infinity &
+        SLEEP_LOCK_PID=$!
+        say "The Dell will not sleep, and closing its lid does nothing, while the stack runs."
+        return
+    fi
+    local key old saved=""
+    IFS='|' read -ra keys <<< "$LID_KEYS"
+    for key in "${keys[@]}"; do
+        old=$($GSET get $key 2>/dev/null) || { saved=""; break; }
+        saved+="$key=$old|"
+    done
+    if [ -n "$saved" ]; then
+        for key in "${keys[@]}"; do $GSET set $key "'nothing'" 2>/dev/null; done
+        LID_SAVED=$saved
+        say "Closing the Dell's lid does nothing while the stack runs (the desktop setting is put back when it stops)."
+    else
+        warn "Could not keep the Dell awake: closing its lid will suspend it, and after that ROS's map pose is broken (NOT LOCALISED)"
+        warn "until the stack is started again. Keep the lid open, or start this from a terminal on the Dell's own screen."
+    fi
+}
+let_sleep() {
+    [ -n "$SLEEP_LOCK_PID" ] && kill "$SLEEP_LOCK_PID" 2>/dev/null
+    local pair
+    IFS='|' read -ra pairs <<< "$LID_SAVED"
+    for pair in "${pairs[@]}"; do [ -n "$pair" ] && $GSET set ${pair%%=*} "${pair#*=}" 2>/dev/null; done
+    SLEEP_LOCK_PID=""; LID_SAVED=""
+}
+
 stop_all() {
-    trap - INT TERM
+    trap - INT TERM HUP
     echo
+    let_sleep
     if [ ${#PIDS[@]} -eq 0 ]; then say "Nothing was started - nothing to stop."; exit 0; fi
     say "Stopping everything this script started (the API cancels any goal first) ..."
     for (( i=${#PIDS[@]}-1; i>=0; i-- )); do kill -INT "${PIDS[$i]}" 2>/dev/null; sleep 1; done
@@ -90,7 +129,7 @@ stop_all() {
     say "All stopped. Logs are in $LOG, data in $DATA"
     exit 0
 }
-trap stop_all INT TERM
+trap stop_all INT TERM HUP          # HUP: the window closed. Without it the script died and left ROS running (2026-11-30, twice)
 
 # wait_topic SECONDS TOPIC: true once TOPIC has delivered a message. `rostopic echo TOPIC/field` fails at once when the topic has not
 # been advertised yet (a node still starting), so ask again every few seconds instead of once with a long timeout. rostopic can
@@ -259,6 +298,7 @@ if [ $DRY -eq 0 ] && [ $AMCL -eq 0 ]; then
 fi
 
 # ---- 2. robot base ----
+if [ $DRY -eq 1 ]; then echo "    would keep the Dell awake (sleep and the lid) while the stack runs"; else keep_awake; fi
 say "1/6 Starting robot base (minimal.launch) ..."
 start minimal roslaunch turtlebot_bringup minimal.launch
 if [ $DRY -eq 0 ]; then
