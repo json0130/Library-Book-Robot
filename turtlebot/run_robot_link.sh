@@ -124,7 +124,16 @@ stop_all() {
     let_sleep
     if [ ${#PIDS[@]} -eq 0 ]; then say "Nothing was started - nothing to stop."; exit 0; fi
     say "Stopping everything this script started (the API cancels any goal first) ..."
-    for (( i=${#PIDS[@]}-1; i>=0; i-- )); do kill -INT "${PIDS[$i]}" 2>/dev/null; sleep 1; done
+    # SIGTERM, not SIGINT: bash starts a script's background commands with SIGINT ignored, so Ctrl-C and `kill -INT` never reached
+    # roslaunch and it kept the whole ROS stack running after this script had gone (2026-11-30 and 2026-12-01). roslaunch and
+    # robot_link_api take SIGTERM as a clean shutdown (the API cancels any goal and stops the base first).
+    for (( i=${#PIDS[@]}-1; i>=0; i-- )); do kill -TERM "${PIDS[$i]}" 2>/dev/null; sleep 1; done
+    local end=$(( SECONDS + 20 )) pid left
+    while [ $SECONDS -lt $end ]; do
+        left=0; for pid in "${PIDS[@]}"; do kill -0 "$pid" 2>/dev/null && left=1; done
+        [ $left -eq 0 ] && break; sleep 0.5
+    done
+    for pid in "${PIDS[@]}"; do kill -0 "$pid" 2>/dev/null && { warn "process $pid did not stop in 20 s: killing it"; kill -KILL "$pid" 2>/dev/null; }; done
     wait 2>/dev/null
     say "All stopped. Logs are in $LOG, data in $DATA"
     exit 0
