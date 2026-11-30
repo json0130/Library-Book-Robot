@@ -77,8 +77,8 @@ class CalibrationTest(unittest.TestCase):
         from robot.config import load_config
         mic = load_config().noise["mic"]
         self.assertEqual(load_config().noise["source"], "mic")
-        self.assertEqual(mic["offset_db"], 97.25)
-        self.assertEqual(mic["expected_gain_db"], -7.8)
+        self.assertEqual(mic["offset_db"], 97.24)          # the Dell's ~/noise_calibration.json of 2026-11-18
+        self.assertEqual(mic["expected_gain_db"], 0.0)     # made at 100 % capture gain
 
 
 class ActivityTest(unittest.TestCase):

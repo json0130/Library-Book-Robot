@@ -17,9 +17,9 @@ which readings describe the room:
     the sound map   SoundMapUpdater rebuilds data/noise/noise_grid.json from `map_logs` (the 2026-11-18 survey and this log)
                     every `map_every_s` while new rows come in; the operator page picks the file up within 5 s.
 
-Calibration: the same microphone was calibrated on the Dell against a phone sound meter (2026-11-18): dB = dBFS + 97.25 at the
-mic's hardware gain of 50 % (`Mic Capture Volume` 1998 of 3996, PipeWire shows 74 % / -7.80 dB). The offset only holds at that
-gain: `expected_gain_db` is checked at start and a different gain is reported (it does not stop the meter).
+Calibration: the same microphone was calibrated on the Dell against a phone sound meter (2026-11-18, ~/noise_calibration.json there):
+dB = dBFS + 97.24, with the mic's capture gain at 100 % (PipeWire 0.00 dB). The offset only holds at that gain: `expected_gain_db` is
+checked at start and a different gain is reported (it does not stop the meter).
 """
 
 from __future__ import annotations

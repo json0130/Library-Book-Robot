@@ -17,11 +17,12 @@ The TurtleBot has no microphone any more: the one USB microphone (MV_USB_MIC) is
 - **Not the room** (marked `robot_noise`, ignored by the zone, not logged): while Stuart speaks (the speaker is next to the mic), while the
   listener records (a visitor talking *to* the robot), while the base moves or turns, or drives to a goal, and for 1 s after each.
 - **A reading** every 0.5 s: the loudest 50 ms of it, as the Dell's logger measured when this microphone was calibrated there, plus the
-  calibration: dB = dBFS + 97.25 (`noise.mic.offset_db`, from the 2026-11-18 survey log, where sound_dB - dBFS = 97.2 to 97.3).
-  A copy of the Dell's `~/noise_calibration.json` saved as `data/noise/mic_calibration.json` wins over that number.
-- **The gain must stay where it was calibrated:** `Mic Capture Volume` 1998 of 3996 (50 %), which PipeWire shows as 74 % / -7.80 dB. The
-  robot checks it at start and says so if it differs; set it back with `pactl set-source-volume <mic> -7.8dB`. Do not move the mic's
-  volume slider in the desktop's sound settings.
+  calibration: dB = dBFS + 97.24 (the Dell's `~/noise_calibration.json` of 2026-11-18 15:12, peak mode, largest error 1.1 dB; copy it to
+  `data/noise/mic_calibration.json`, which wins over `noise.mic.offset_db`).
+- **The gain must be the calibration's: 100 %.** The calibration was made with the mic's capture volume at 100 % (`Mic Capture Volume`
+  3996 of 3996; PipeWire shows 100 % / 0.00 dB). At any other gain the levels are off by the difference (at 50 %, -7.80 dB, about 8 dB too
+  quiet). The robot checks it at start and says so. Set it: `pactl set-source-volume alsa_input.usb-MV_USB_MIC_CM379_Version_1.00.09-00.analog-stereo 100%`.
+  Do not move the mic's volume slider in the desktop's sound settings afterwards.
 - **Check it against a phone sound meter** (nothing is logged): `python -m robot.perception.mic_noise --seconds 10`. The two should agree
   within a few dB.
 - **The log:** every room reading taken while the real base is localised (pose less than 6 s old) is appended to

@@ -37,12 +37,13 @@ noise:
   # the link. With `mic`, readings from the base are ignored.
   source: mic
   mic:
-    # The calibration: this microphone was calibrated on the Dell against a phone sound meter on 2026-11-18 (sound_dB - dBFS
-    # = 97.2 to 97.3 in that survey's log). It holds only at the gain it was made at: Mic Capture Volume 1998 of 3996 (50 %),
-    # which PipeWire shows as -7.80 dB. A different gain is reported at start. calibration_file (calibrate_noise.py's JSON,
-    # e.g. a copy of the Dell's ~/noise_calibration.json) wins over offset_db when it exists.
-    offset_db: 97.25
-    expected_gain_db: -7.8
+    # The calibration: this microphone was calibrated on the Dell against a phone sound meter on 2026-11-18 15:12
+    # (~/noise_calibration.json there: offset 97.24 dB, peak mode, largest error 1.1 dB) with its capture gain at 100 %.
+    # It holds only at that gain: on the Jetson, 100 % = Mic Capture Volume 3996 of 3996, which PipeWire shows as 0.00 dB.
+    # A different gain is reported at start (the levels are then off by the difference). calibration_file (a copy of the
+    # Dell's file, not in git) wins over offset_db when it exists.
+    offset_db: 97.24
+    expected_gain_db: 0.0
     calibration_file: data/noise/mic_calibration.json
     log: run_data/noise_log_jetson.csv   # every room reading taken while the base is localised, appended (never overwritten)
     # The sound map (data/noise/noise_grid.json) is rebuilt from these logs every map_every_s while new rows come in.
