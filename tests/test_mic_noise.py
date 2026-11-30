@@ -315,8 +315,8 @@ class SoundMapTest(unittest.TestCase):
             if not before.exists():
                 self.skipTest("the map has been rebuilt and the first one was not kept")
             old = json.loads(before.read_text())
-        mic = dict(load_config().noise["mic"])
-        mic["map_logs"] = mic["map_logs"][:1]
+        mic = dict(load_config().noise["mic"], map_floor_db=49.3, map_min_n=3)       # that day's settings
+        mic["map_logs"] = [{"path": "run_data/noise_log.csv", "odom_to_map": [19.1, -0.09, -0.09], "until_s": 450}]
         meter = mn.MicNoiseMeter(Bus(), None, {}, mn.MicCalibration(97.25), None)
         grid = mn.SoundMapUpdater(meter, mic, ROOT, self.out).build()
         self.assertEqual((grid["cells"], grid["points"], grid["readings"]), (old["cells"], old["points"], old["readings"]))
@@ -410,3 +410,35 @@ class AppTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DemoSoundMapTest(unittest.TestCase):
+    """tools/demo_sound_map.py: the staged levels of config/sound_demo.yaml."""
+
+    def test_the_areas_get_their_levels_and_later_areas_win(self):
+        from tools import demo_sound_map as demo
+        cfg = {"levels": {"loud": 65, "quiet": 42}, "spacing_m": 0.5,
+               "areas": [{"name": "room", "level": "quiet", "rect": [0, 0, 2, 2]},
+                         {"name": "spot", "level": "loud", "circle": [1.25, 1.25, 0.3]}]}
+        pts = demo.staged_points(cfg, demo.FreeFloor(Path("/nonexistent.yaml")))
+        by = {(x, y): (db, name) for x, y, db, name in pts}
+        self.assertEqual(by[(0.25, 0.25)], (42.0, "room"))
+        self.assertEqual(by[(1.25, 1.25)], (65.0, "spot"))
+        self.assertEqual(len(pts), 16)
+
+    def test_the_staged_log_reads_as_a_calibrated_noise_log(self):
+        from tools import demo_sound_map as demo
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "demo.csv"
+            self.assertEqual(demo.write_log([(1.0, 2.0, 65.0, "x")], 5, log), 5)
+            rows, calibrated, skipped = noise_map.read_rows([log], "left")
+        self.assertTrue(calibrated)
+        self.assertEqual(sorted(v for _, _, v in rows), [64.0, 64.5, 65.0, 65.5, 66.0])
+
+    def test_the_shipped_demo_config_has_the_four_areas(self):
+        from robot.config import ROOT
+        import yaml
+        cfg = yaml.safe_load((ROOT / "config" / "sound_demo.yaml").read_text())
+        levels = {a["name"]: cfg["levels"][a["level"]] for a in cfg["areas"]}
+        self.assertEqual(levels, {"between station and Fiction": 53, "station": 65, "Fiction": 65, "Section 1": 42})
+        self.assertGreaterEqual(65, 60)                   # loud is at or above the robot's common_above_db

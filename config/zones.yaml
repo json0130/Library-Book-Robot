@@ -50,9 +50,10 @@ noise:
     map_every_s: 60
     map_cell_m: 0.5
     map_min_n: 3                     # readings a square needs before it is shown
-    map_floor_db: 49.3               # at or below: "quiet" (the microphone's own floor, as in the 2026-11-18 map)
+    map_floor_db: null               # no "below the microphone's floor" squares (49.3 was the 2026-11-18 setup's floor)
     map_logs:
-      - path: run_data/noise_log.csv # the 2026-11-18 survey (same microphone, on the Dell): written in the odometry frame,
-        odom_to_map: [19.1, -0.09, -0.09]   # so turned and shifted onto the map, and cut where the survey ended
-        until_s: 450                 # (these two reproduce the map made that day exactly)
+      - path: data/noise/noise_demo.csv   # the STAGED demo levels (config/sound_demo.yaml, tools/demo_sound_map.py), if made
+      # The 2026-11-18 survey (same microphone, on the Dell) is left out: its 50-52 dB near the station would outvote the staged
+      # "loud" there. To use it again:  - {path: run_data/noise_log.csv, odom_to_map: [19.1, -0.09, -0.09], until_s: 450}
+      #   (the odometry-frame log, turned onto the map and cut where the survey ended: reproduces that day's map exactly)
       - path: run_data/noise_log_jetson.csv

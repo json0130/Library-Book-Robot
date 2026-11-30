@@ -1,0 +1,17 @@
+# A STAGED sound map for demos (tools/demo_sound_map.py): how loud each area of the lab is meant to be, not what was measured.
+# It writes data/noise/noise_demo.csv in the noise log's format, which the robot's sound-map rebuild reads first
+# (config/zones.yaml noise.mic.map_logs), so real readings taken later blend into it square by square.
+#
+# Levels are calibrated dB, against the robot's thresholds (config/zones.yaml noise): quiet at or below 45, loud at or above 60.
+# Areas are map metres (the LiDAR map of 2026-11-17, as data/floorplan.yaml's ground floor): rect [x1, y1, x2, y2] or
+# circle [x, y, r]. Later areas win where they overlap. Only open floor the LiDAR has seen gets readings.
+
+levels: {loud: 65, medium: 53, quiet: 42}
+spacing_m: 0.25            # one staged point every this many metres (the sound map's own point size)
+readings_per_point: 20     # how much a staged point weighs against real readings: a real one is 0.5 s of listening,
+                           # so standing ~10 s on a square moves its median to what was really heard
+areas:
+  - {name: between station and Fiction, level: medium, rect: [-0.6, 0.7, 0.4, 3.9]}
+  - {name: station, level: loud, circle: [0.0, 0.0, 0.7]}
+  - {name: Fiction, level: loud, rect: [-0.35, 4.0, 1.45, 5.9]}
+  - {name: Section 1, level: quiet, rect: [-5.0, 4.2, -3.45, 6.1]}
