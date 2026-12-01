@@ -127,8 +127,10 @@ class NoiseFilterTest(unittest.TestCase):
 
 
 def cfg_with(**zones):
+    """The rules these tests are about: the sections and the live noise decide (no sound map, the noise wins)."""
     cfg = load_config()
-    cfg.zones.update(zones)
+    cfg.zones.update({"sound_map": None, **zones})
+    cfg.zones.setdefault("noise", {})["decides_zone"] = True
     return cfg
 
 
@@ -230,8 +232,9 @@ def zone_app(source="base", **zones):
     """source: whose noise readings count (config/zones.yaml noise.source). These tests send the base's readings by default."""
     logging.disable(logging.INFO)
     cfg = load_config()
-    cfg.zones.update(zones)
+    cfg.zones.update({"sound_map": None, **zones})
     cfg.zones.setdefault("noise", {})["source"] = source
+    cfg.zones["noise"]["decides_zone"] = True
     cfg.robot.setdefault("books", {})["online_fallback"] = False
     cfg.robot.setdefault("screen", {})["greeting_hold_s"] = 0
     app = build_app(cfg, fake_drivers(), face=FaceDisplay(enabled=False), log_sessions=False, persist_storage=False, link=StubLink())

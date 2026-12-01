@@ -119,7 +119,9 @@ class Sim:
         noise = (zone.get("noise") or {}).get("median")
         line = (f"base:    link {info.get('status')}, at {where}{'' if info.get('localised') is not False else ' NOT localised'}, "
                 f"drive {drive}, zone {zone.get('zone', '-')} by {zone.get('source', '-')}"
-                + (f" (area {zone['area']})" if zone.get("area") else "") + (f", noise median {noise} dB" if noise is not None else ""))
+                + (f" (area {zone['area']})" if zone.get("area") else "")
+                + (f", sound map {zone['sound_db']:.0f} dB" if zone.get("sound_db") is not None else "")
+                + (f", noise median {noise} dB" + ("" if zone.get("noise_decides", True) else " (shown only)") if noise is not None else ""))
         mic = info.get("noise") if self.app.mic_noise is not None else None
         if mic and mic.get("overall") is not None:      # the Jetson's microphone (perception/mic_noise.py): the last reading
             counts = mic.get("counts") or {}

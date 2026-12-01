@@ -94,6 +94,7 @@ TURTLEBOT_DEFAULTS = {              # the link to the base; the shared secret is
 
 NOISE_DEFAULTS = {                  # config/zones.yaml `noise:`; the instantaneous override below it is the sim's `noise <dB>`
     "enabled": True,                # use the base's microphones for the zone
+    "decides_zone": True,           # False: the live level is measured and shown, but the zone comes from the map (zones.yaml sound_map)
     "window_s": 45,                 # rolling median over this many seconds
     "min_samples": 6,               # readings needed before the median counts
     "to_common_above_db": 55.0,     # hysteresis (calibrated dB): above this the room counts as common...
@@ -105,7 +106,7 @@ NOISE_DEFAULTS = {                  # config/zones.yaml `noise:`; the instantane
         "chunk_s": 0.5, "level_mode": "peak", "grace_s": 0.5, "pose_max_age_s": 6.0,
         "offset_db": None, "calibration_file": None, "calibration_mic": "left", "expected_gain_db": None,
         "log": "run_data/noise_log_jetson.csv",
-        "map_every_s": 60, "map_cell_m": 0.5, "map_min_n": 3, "map_floor_db": None, "map_logs": [],
+        "update_map": True, "map_every_s": 60, "map_cell_m": 0.5, "map_min_n": 3, "map_floor_db": None, "map_logs": [],
     },
 }
 

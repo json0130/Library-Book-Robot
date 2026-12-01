@@ -2,9 +2,12 @@
 
 default_zone: common
 
-zone_from_pose: false    # true: with a localised base, the zone is that of the floor-plan section it is in (the section's own
+zone_from_pose: true     # true: with a localised base, the zone is that of the floor-plan section it is in (the section's own
                          # `zone:` in data/floorplan.yaml, else the zone of its shelves), `default_zone` outside every section
 zone_dwell_s: 3          # ...and a new zone must be held this long before it counts (a section's edge does not flicker)
+sound_map: data/noise/noise_grid.json   # with zone_from_pose: where the sound map is clearly quiet (<= noise.quiet_below_db)
+                         # or loud (>= noise.common_above_db) that zone wins over the section's; in between, the section's.
+                         # The same blend the operator page's Sound map draws (robot/services/sound_map.py). null = sections only.
 
 map:                     # named areas -> zone
   reading_room: quiet
@@ -31,6 +34,8 @@ noise:
     to_common_above_db: -35
     to_quiet_below_db: -45
   enabled: true                    # false: no microphone is used for the zone
+  decides_zone: false              # false: the live level is measured and shown, but the zone follows the sound map where the
+                                   # base is (sound_map above). true: a room that sounds loud or quiet for a while wins over the map.
 
   # Whose microphone: `mic` = the one USB microphone on the Jetson (the TurtleBot has none), measuring between conversations
   # (robot/perception/mic_noise.py, docs/sound_map.md "One microphone on the Jetson"); `base` = the Dell's noise_logger through
@@ -46,7 +51,9 @@ noise:
     expected_gain_db: 0.0
     calibration_file: data/noise/mic_calibration.json
     log: run_data/noise_log_jetson.csv   # every room reading taken while the base is localised, appended (never overwritten)
-    # The sound map (data/noise/noise_grid.json) is rebuilt from these logs every map_every_s while new rows come in.
+    # true: the sound map (data/noise/noise_grid.json) is rebuilt from map_logs every map_every_s while new rows come in.
+    # false (for now): the map stays as tools/demo_sound_map.py made it; readings are still logged.
+    update_map: false
     map_every_s: 60
     map_cell_m: 0.5
     map_min_n: 3                     # readings a square needs before it is shown

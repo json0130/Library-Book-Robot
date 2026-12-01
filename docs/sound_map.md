@@ -169,3 +169,15 @@ together by listing several CSV files (keep copies with different names, for exa
 | No squares, "no readings with a position" | the logger writes nothing while the robot moves or speaks: let it stand still at each point |
 | Few points in the plan | the map shows only ground it has seen; extend the map, or use `--spacing 1.5 --clearance 0.3` |
 | The robot stops with NOT LOCALISED mid-survey | the LiDAR stopped (check the cable), see `docs/robot_link.md`; start the stack again |
+
+## The robot following the map
+
+With `zone_from_pose: true` and `sound_map: data/noise/noise_grid.json` in config/zones.yaml, the robot's zone where it stands
+comes from the map wherever the map is clearly quiet (<= noise.quiet_below_db, 45 dB) or loud (>= noise.common_above_db, 60 dB),
+with the same blend as the Sound map panel (robot/services/sound_map.py); elsewhere the section's zone, or `default_zone`.
+The file is read again whenever it changes.
+
+`noise.decides_zone` says whether the live microphone can overrule the map: `true`, a room that has sounded loud or quiet for a
+while wins; `false` (the demo set-up), the live level is measured and shown on the console's `base:` line ("shown only") but
+the map decides. `noise.mic.update_map: false` stops the robot rebuilding the map from the Jetson's microphone every 60 s, so
+the staged map from `tools/demo_sound_map.py` stays as it is (the readings are still logged to `noise.mic.log`).

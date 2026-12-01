@@ -4,11 +4,14 @@ Precedence, from the first that applies:
 
     1. frozen      while a visitor is being helped (the dialogue is in ENGAGED) the zone does not change, so the style of a
                    conversation never flips half-way through it. What it was just before the visit is kept.
-    2. noise       the base's microphones (perception/noise.py): a room that has been loud for a while is common, one that has
+    2. noise       the live microphone (perception/noise.py): a room that has been loud for a while is common, one that has
                    been quiet for a while is quiet, whatever the map says (with hysteresis; no answer until there is enough data).
-    3. map         `zone_from_pose: true` and the base localised: the zone of the floor-plan section the base is in (the
-                   section's own `zone:` in data/floorplan.yaml, else the zone of its shelves in shelves.csv); outside every
-                   section the `default_zone` of config/zones.yaml. Otherwise the zone that was typed or set by the operator
+                   Only with `noise.decides_zone: true` (the default); with false the live level is shown but the map decides.
+    3. map         `zone_from_pose: true` and the base localised: with `sound_map:` set, the sound map's level where the base
+                   is (services/sound_map.py, the same blend the operator page draws) when it is clearly quiet (at or below
+                   noise.quiet_below_db) or common (at or above noise.common_above_db); otherwise the zone of the floor-plan
+                   section the base is in (the section's own `zone:` in data/floorplan.yaml, else the zone of its shelves in
+                   shelves.csv); outside every section the `default_zone` of config/zones.yaml. Otherwise the zone that was typed or set by the operator
                    (the sim's `quiet alone`, the operator page's Quiet / Common buttons), which is also what the robot starts with.
 
 So moving from the quiet reading room to the common foyer switches the style while the robot is IDLE or RETURNING; a noisy
@@ -57,6 +60,13 @@ class ZoneResolver:
         self.zone_from_pose = bool(zones.get("zone_from_pose", False))
         self.dwell_s = float(zones.get("zone_dwell_s", 3.0))
         self.noise = NoiseFilter(cfg.noise, clock)
+        self.noise_decides = bool(cfg.noise.get("decides_zone", True))
+        noise = zones.get("noise") or {}
+        self.map_quiet_db = float(noise.get("quiet_below_db", 45.0))
+        self.map_common_db = float(noise.get("common_above_db", 60.0))
+        self.sound_map_path = cfg.path(zones["sound_map"]) if zones.get("sound_map") else None
+        self.sound_map = None
+        self._sound_map_mtime: Optional[float] = None
         self.plan, self.sections, self.is_frozen, self.clock = plan, dict(sections or {}), is_frozen, clock
         self.level = level
         self.typed = self.default                    # the zone typed, set by the operator, or the starting one
@@ -83,9 +93,33 @@ class ZoneResolver:
             return self.plan.station.level
         return next(iter(self.plan.floors), None) if self.plan is not None and self.plan.floors else None
 
+    def _sound_map(self):
+        """The sound map, read again whenever its file changes (tools/demo_sound_map.py, tools/noise_map.py)."""
+        if self.sound_map_path is None:
+            return None
+        try:
+            mtime = self.sound_map_path.stat().st_mtime
+        except OSError:
+            self.sound_map, self._sound_map_mtime = None, None
+            return None
+        if mtime != self._sound_map_mtime:
+            from robot.services.sound_map import SoundMap
+            self.sound_map, self._sound_map_mtime = SoundMap.load(self.sound_map_path), mtime
+        return self.sound_map
+
+    def sound_level_at(self, x: float, y: float) -> Optional[float]:
+        sound = self._sound_map()
+        return sound.level_at(x, y) if sound is not None else None
+
     def zone_at(self, x: float, y: float) -> tuple:
-        """(zone, section name) at a point of the base's floor: the section's zone, else the default zone."""
+        """(zone, section name) at a point of the base's floor: the sound map's where it is clear, else the section's zone,
+        else the default zone."""
         floor = self.plan.floor(self._level()) if self.plan is not None and self._level() is not None else None
+        sound = self._sound_map()
+        heard = sound.zone_at(x, y, self.map_quiet_db, self.map_common_db) if sound is not None else None
+        if heard is not None:
+            inside = next((s.name for s in (floor.sections if floor is not None else ()) if s.contains(x, y)), "")
+            return heard, inside or "sound map"
         if floor is not None:
             for section in floor.sections:
                 if section.contains(x, y):
@@ -117,7 +151,7 @@ class ZoneResolver:
         pose_zone = self._from_pose()
         map_zone, area = pose_zone if pose_zone else (self.typed, "")
         noise_zone = self.noise.zone
-        zone, source = (noise_zone, "noise") if noise_zone else (map_zone, "map")
+        zone, source = (noise_zone, "noise") if noise_zone and self.noise_decides else (map_zone, "map")
         decision = ZoneDecision(zone, source, map_zone, noise_zone, self.noise.median, area)
         if not self.is_frozen():
             self._held = decision
@@ -126,4 +160,6 @@ class ZoneResolver:
     def info(self) -> dict:
         d = self.decide()
         return {"zone": d.zone, "source": d.source, "map_zone": d.map_zone, "area": d.area, "noise_zone": d.noise_zone,
-                "from_pose": self.zone_from_pose, "noise": self.noise.info()}
+                "from_pose": self.zone_from_pose, "noise": self.noise.info(), "noise_decides": self.noise_decides,
+                "sound_map": str(self.sound_map_path) if self.sound_map_path else None,
+                "sound_db": self.sound_level_at(*self.pose[:2]) if self.pose else None}

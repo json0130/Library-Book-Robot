@@ -395,7 +395,9 @@ def start_mic_noise(app, audio, loop: asyncio.AbstractEventLoop, say: Callable[[
     if warning:
         say(f"  noise: WARNING: {warning}")
     task = None
-    if log_path is not None and mic.get("map_logs"):
+    if not mic.get("update_map", True):
+        say("  noise: the sound map is NOT updated from the microphone (noise.mic.update_map: false)")
+    elif log_path is not None and mic.get("map_logs"):
         out = ROOT / "data" / "noise" / "noise_grid.json"
         updater = SoundMapUpdater(meter, mic, ROOT, out)
         task = loop.create_task(updater.run())
