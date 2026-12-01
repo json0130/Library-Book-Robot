@@ -495,7 +495,7 @@ class BookChoicesTest(unittest.TestCase):
             app = self.fresh()
             events = self.navigation(app)
             run(app, UserUtterance(phrase))
-            self.assertEqual(app.said[-1], "Dune is on shelf 2-SF-B, in the Science Fiction section on level 2. "
+            self.assertEqual(app.said[-1], "Dune is on shelf 1-FIC-A, in the Fiction section on level 1. "
                                            "Would you like me to guide you there?", phrase)
             self.assertEqual(app.dialogue.state, "ENGAGED.ANYTHING_ELSE", phrase)  # asking starts a visit
             self.assertEqual(events, [], phrase)                                    # it only told them
@@ -547,19 +547,19 @@ class BookChoicesTest(unittest.TestCase):
         self.assertIn("Cosmos is on shelf 3-SCI-A, in the Science section on level 3", app.said[-1])
 
     def test_a_shelf_with_no_map_pose_is_described_but_not_driven_to(self):
-        app = self.fresh(finder=self.finder_with({"2-SF-B": Shelf("2-SF-B", "Science Fiction", 2, "common")}))
+        app = self.fresh(finder=self.finder_with({"1-FIC-A": Shelf("1-FIC-A", "Fiction", 1, "common")}))
         events = self.navigation(app)
         run(app, UserUtterance("where is dune"))
-        self.assertEqual(app.said[-1], "Dune is on shelf 2-SF-B, in the Science Fiction section on level 2.")   # no offer
+        self.assertEqual(app.said[-1], "Dune is on shelf 1-FIC-A, in the Fiction section on level 1.")   # no offer
         run(app, UserUtterance("guide me"))
         self.assertIn("I don't have a map position for Dune yet", app.said[-1])
-        self.assertIn("It's on shelf 2-SF-B", app.said[-1])
+        self.assertIn("It's on shelf 1-FIC-A", app.said[-1])
         self.assertEqual(events, [])
 
     def test_a_shelf_missing_from_shelves_csv_still_gives_section_and_floor(self):
         app = self.fresh(finder=self.finder_with({}))
         run(app, UserUtterance("where is dune"))
-        self.assertEqual(app.said[-1], "Dune is on shelf 2-SF-B, in the Science Fiction section on level 2.")
+        self.assertEqual(app.said[-1], "Dune is on shelf 1-FIC-A, in the Fiction section on level 1.")
 
     def test_a_book_with_no_known_location_sends_the_visitor_to_the_help_desk(self):
         finder = BookFinder(Catalog([Book(MARTIAN, "The Martian")]), online_fallback=False)

@@ -704,9 +704,13 @@ class LocateTest(unittest.TestCase):
         self.assertEqual(self.locate("s1")[0].section, "Science")
 
     def test_the_sample_library(self):
-        place = sample_graph().locate("9780441172719")                              # Dune
-        self.assertEqual((place.shelf, place.section, place.floor, place.zone), ("2-SF-B", "Science Fiction", 2, "common"))
-        self.assertEqual((place.map_x, place.map_y, place.map_yaw), (1.0, 4.0, 1.57))
+        place = sample_graph().locate("9780441172719")                              # Dune: on the lab's Fiction shelf since 2026-12-01
+        self.assertEqual((place.shelf, place.section, place.floor, place.zone), ("1-FIC-A", "Fiction", 1, "common"))
+        self.assertEqual((place.map_x, place.map_y, place.map_yaw), (-0.14, 4.46, 0.21))
+        self.assertEqual(place.description, "Fiction, authors A-Z.")
+        place = sample_graph().locate("9780132350884")                              # Clean Code: Section 1
+        self.assertEqual((place.shelf, place.section, place.floor, place.map_x, place.map_y), ("1-S1-A", "Section 1", 1, -4.2, 4.4))
+        place = sample_graph().locate("9780553380163")                              # a level-3 book keeps its placeholder pose
         self.assertIn("TODO", place.description)
         self.assertEqual(sample_graph().locate("9780345539434").zone, "quiet")
 

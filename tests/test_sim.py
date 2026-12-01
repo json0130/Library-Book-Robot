@@ -116,7 +116,7 @@ class WhereAndGuideCommandsTest(unittest.TestCase):
     def test_where_finds_a_book_by_a_loosely_typed_title(self):
         sim, _ = make_sim()
         run(sim, "where dune")
-        self.assertIn("Dune is on shelf 2-SF-B, in the Science Fiction section on level 2", sim.said[-1])
+        self.assertIn("Dune is on shelf 1-FIC-A, in the Fiction section on level 1", sim.said[-1])
         run(sim, "where hitchhikers")
         self.assertIn("The Hitchhiker's Guide to the Galaxy is on shelf 2-SF-A", sim.said[-1])
 
@@ -138,7 +138,7 @@ class WhereAndGuideCommandsTest(unittest.TestCase):
         sim, _ = make_sim()
         run(sim, "where dune", "guide")
         self.assertIn("Okay, follow me to Dune", sim.said[-1])
-        self.assertIn(("navigate", {"x": 1.0, "y": 4.0, "yaw": 1.57}), sim.app.actuators.nav.esp32.sent)
+        self.assertIn(("navigate", {"x": -0.14, "y": 4.46, "yaw": 0.21}), sim.app.actuators.nav.esp32.sent)
 
     def test_the_full_flow_scan_recommend_guide(self):
         sim, _ = make_sim()
@@ -160,7 +160,7 @@ class WhereAndGuideCommandsTest(unittest.TestCase):
         sim.app.finder.graph._sources = ("/nonexistent/catalog.csv", None, None, None)         # as if the file were broken
         run(sim, "reload", "where dune")
         self.assertIn("could not reload, keeping the old data", out.getvalue())
-        self.assertIn("Dune is on shelf 2-SF-B", sim.said[-1])                                  # the old data still works
+        self.assertIn("Dune is on shelf 1-FIC-A", sim.said[-1])                                  # the old data still works
 
     def test_the_help_lists_the_new_commands(self):
         sim, out = make_sim()

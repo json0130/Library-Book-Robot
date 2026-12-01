@@ -217,7 +217,7 @@ class SessionFlowTest(unittest.TestCase):
                 app = new_app(zone)
                 run(app, PersonEngaged(), UserUtterance("where is dune?"))
                 self.assertEqual(app.dialogue.state, "ENGAGED.ANYTHING_ELSE")
-                self.assertIn("Dune is on shelf 2-SF-B", " ".join(app.said))
+                self.assertIn("Dune is on shelf 1-FIC-A", " ".join(app.said))
                 self.assertIsNone(app.dialogue.book)
 
     def test_choosing_ask_with_no_book_waits_for_one(self):

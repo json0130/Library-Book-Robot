@@ -390,7 +390,7 @@ class PlaceResolutionTest(unittest.TestCase):
             self.assertEqual((place.kind, place.section), (kind, section), text)
         self.assertEqual(r.resolve("where are the astronomy books").topic, "astronomy")
         dune = r.resolve("where is Dune")
-        self.assertEqual((dune.kind, dune.title, dune.floor, dune.shelf), ("book", "Dune", 2, "2-SF-B"))
+        self.assertEqual((dune.kind, dune.title, dune.floor, dune.shelf), ("book", "Dune", 1, "1-FIC-A"))
         self.assertEqual(r.resolve("where is frankenstien").title, "Frankenstein")          # a typo
         self.assertEqual(r.resolve("where is foundaton").title, "Foundation")
         for text, level in (("what's on level 2", 2), ("floor 3", 3), ("the ground floor", 1)):
