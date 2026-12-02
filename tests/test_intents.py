@@ -208,3 +208,26 @@ class NumberedPlaceTest(unittest.TestCase):
             self.assertEqual((top.intent, top.take_me), ("where", True), said)
         self.assertEqual(r.route("guide me", state="OFFER").candidates[0].intent, "guide")
         self.assertEqual(r.route("take me there", state="ANYTHING_ELSE").candidates[0].intent, "guide")
+
+    def test_show_me_the_way_to_a_place_takes_them_there(self):
+        top = router().route("show me the way to section 1", state="OFFER").candidates
+        self.assertEqual([(c.intent, c.take_me, c.place.title) for c in top], [("where", True, "Section 1")])
+
+
+class StationTest(unittest.TestCase):
+    """The robot's own station (data/floorplan.yaml station:) is a place it can be asked about and take people to."""
+
+    def test_the_station_is_a_place(self):
+        r = router()
+        for said, take_me in (("take me to the station", True), ("go to the station", True), ("guide me to the charging station", True),
+                              ("can you take me back to the station", True), ("show me the way to the station", True),
+                              ("where is the station", False), ("where is your station", False)):
+            top = r.route(said, state="ANYTHING_ELSE").candidates
+            self.assertEqual((top[0].intent, top[0].place.kind, top[0].take_me), ("where", "station", take_me), said)
+            self.assertNotIn("return", [c.intent for c in top], said)         # "take me back" is not returning a book
+
+    def test_going_home_is_still_a_goodbye_and_taking_a_book_back_a_return(self):
+        r = router()
+        for said in ("i have to go home now bye", "thanks i'm going home", "i need to go back home"):
+            self.assertNotIn("station", [c.label for c in r.route(said, state="ANYTHING_ELSE").candidates], said)
+        self.assertEqual(r.route("take this book back", state="OFFER").candidates[0].intent, "return")

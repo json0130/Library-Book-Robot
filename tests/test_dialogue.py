@@ -13,7 +13,7 @@ from robot.services.book_llm import BookAssistant
 from robot.services.llm import LLMError
 from robot.core.dialogue import SCAN_FAILED_MESSAGE, choice_from
 from robot.events import (BookDropped, BookIdentified, BookPlaced, ContextChanged, EmotionDetected,
-                          ExpressionRequested, NavigationRequested, PersonEngaged, PersonLeft, ReplySentence,
+                          ExpressionRequested, NavigationRequested, PersonEngaged, PersonLeft, PoseUpdated, ReplySentence,
                           ScanFailed, StyleChanged, UserUtterance)
 from robot.services.book_graph import BookGraph, Shelf
 from robot.services.books import Book, BookFinder, Catalog
@@ -363,10 +363,38 @@ class BookChoicesTest(unittest.TestCase):
             app = self.offer()
             events = self.navigation(app)
             run(app, UserUtterance(said))
-            self.assertIn("Okay, follow me to the Section 1 section.", app.said[-1], said)
+            self.assertIn("Okay, follow me to Section 1.", app.said[-1], said)
             (event,) = events
             self.assertEqual((event.shelf, event.section, event.floor, event.x, event.y, event.yaw),
                              ("1-S1-A", "Section 1", 1, -4.2, 4.4, 1.57), said)
+
+    def test_the_station_fiction_and_section_1_by_conversation(self):
+        """2026-12-03: "take me to the station" was not understood; the demo guides to Fiction, Section 1 and the station."""
+        for said, where in (("take me to the fiction section", (-0.14, 4.46)), ("show me the way to section 1", (-4.2, 4.4)),
+                            ("can you take me back to the station", (0.0, 0.0)), ("go to the station", (0.0, 0.0))):
+            app = self.offer()
+            events = self.navigation(app)
+            run(app, UserUtterance(said))
+            self.assertEqual([(e.x, e.y) for e in events], [where], said)
+            self.assertIn("follow me to", app.said[-1], said)
+
+    def test_where_is_the_station_offers_to_go_and_yes_goes(self):
+        app = self.offer()
+        events = self.navigation(app)
+        run(app, PoseUpdated(-0.14, 4.46, 0.0, True))                         # at Fiction
+        run(app, UserUtterance("where is the station"))
+        self.assertIn("Would you like me to take you there?", app.said[-1])
+        self.assertEqual(events, [])
+        run(app, UserUtterance("yes please"))
+        self.assertEqual([(e.title, e.x, e.y) for e in events], [("the station", 0.0, 0.0)])
+
+    def test_at_the_station_it_says_so_instead_of_driving(self):
+        app = self.offer()
+        events = self.navigation(app)
+        run(app, PoseUpdated(0.1, -0.1, 0.0, True))
+        run(app, UserUtterance("take me to the station"))
+        self.assertIn("We're at the station now", app.said[-1])
+        self.assertEqual(events, [])
 
     def test_after_a_recommendation_the_offer_is_for_the_top_pick(self):
         app = self.offer(isbn=MARTIAN)

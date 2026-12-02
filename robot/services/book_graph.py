@@ -124,7 +124,7 @@ class Location:
         """Words for a visitor, e.g. "on shelf 3-SCI-A, in the Science section on level 3"; "" if nothing is known."""
         where = []
         if self.section:
-            where.append(f"in the {self.section} section")
+            where.append("in " + (self.section if re.match(r"(?i)section\b", self.section) else f"the {self.section} section"))
         if self.floor is not None:
             where.append(f"on level {self.floor}")
         place = " ".join(where)

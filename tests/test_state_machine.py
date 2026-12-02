@@ -1224,7 +1224,7 @@ class PatrolTest(unittest.TestCase):
         self.app.active = False
         self.assertTrue(run_async(op.run("system", "start")))
         self.assertEqual(self.app.dialogue.state, "PATROL.PATROL_DRIVE")
-        self.assertTrue(any("patrolling: the station -> the Fiction section -> the Section 1 section" in s for s in said), said)
+        self.assertTrue(any("patrolling: the station -> the Fiction section -> Section 1" in s for s in said), said)
         self.assertTrue(run_async(op.run("system", "stop")))
         self.assertEqual((self.app.dialogue.state, self.app.dialogue.patrol_on), ("IDLE", False))
 

@@ -31,8 +31,10 @@ from typing import Callable, Optional
 from robot.services.routing import length as routing_length
 from robot.core.storage import shown_slot
 from robot.events import (ThinkingEnded, ThinkingStarted, BookFocused, BookIdentified, BookPlaced, ChoicesOffered, LocationResolved,
-                          NavigationRequested, RecommendationsReady, ReturningProgress, ScreenUpdate, StateEntered,
+                          NavigationRequested, PoseUpdated, RecommendationsReady, ReturningProgress, ScreenUpdate, StateEntered,
                           StoringBook, UserChoice, UserUtterance)
+
+from robot.services.places import section_label  # noqa: E402
 
 log = logging.getLogger("robot.screen")
 
@@ -202,7 +204,7 @@ def directions(plan, kind: str, title: str, level: int, robot: Optional[tuple], 
         names = ", ".join(s.name for s in floor.sections) or "no sections yet"
         steps.append(f"{floor.name}: {names}")
     else:
-        where = f"the {section} section" if section else title
+        where = section_label(section) if section else title
         steps.append(f"Then go to {where}" + (f", shelf {shelf}" if shelf else "") if other else
                      f"Go to {where}" + (f", shelf {shelf}" if shelf else ""))
     highlight = {section.lower()} if section else ({s.name.lower() for s in floor.sections} if kind == "floor" else set())
@@ -237,6 +239,7 @@ class ScreenComposer:
         self.storing: Optional[StoringBook] = None
         self.progress: Optional[ReturningProgress] = None
         self.nav: Optional[tuple] = None              # (level, x, y) of the last navigation target
+        self.pose: Optional[tuple] = None             # (level, x, y) where the base says it is (localised), with a base
         self.current: Optional[ScreenUpdate] = None
 
     def attach(self, bus) -> None:
@@ -249,6 +252,7 @@ class ScreenComposer:
         bus.subscribe(StoringBook, self.on_storing)
         bus.subscribe(ReturningProgress, self.on_progress)
         bus.subscribe(NavigationRequested, self.on_navigation)
+        bus.subscribe(PoseUpdated, self.on_pose)
         bus.subscribe(ThinkingStarted, self.on_thinking)
         bus.subscribe(ThinkingEnded, self.on_thinking)
         for kind in (UserUtterance, UserChoice, BookPlaced):
@@ -402,8 +406,16 @@ class ScreenComposer:
             buttons=[{"id": f"guide:{book.isbn13}", "label": "Show me the way"},
                      {"id": f"similar:{book.isbn13}", "label": "Something similar"}])
 
+    def on_pose(self, event: PoseUpdated) -> None:
+        station = self.plan.station if self.plan is not None else None
+        if event.localised and station is not None:                     # the base drives on the station's floor
+            self.pose = (station.level, event.x, event.y)
+
     def robot_position(self) -> Optional[tuple]:
-        """The station when idle or with a visitor; during RETURNING the last (simulated) navigation target."""
+        """Where the base is when it reports a localised pose (it patrols and guides, so not always at the station); else
+        the station when idle or with a visitor, and during RETURNING the last (simulated) navigation target."""
+        if self.pose is not None:
+            return self.pose
         if "RETURNING" in self.path and self.nav is not None:
             return self.nav
         station = self.plan.station if self.plan is not None else None
@@ -413,7 +425,7 @@ class ScreenComposer:
         if self.plan is None or event.floor is None:
             return None
         target = (event.x, event.y) if event.x is not None and event.y is not None else None
-        title = event.title or (f"the {event.section} section" if event.section else f"Level {event.floor}")
+        title = event.title or (section_label(event.section) if event.section else f"Level {event.floor}")
         return directions(self.plan, event.kind, title, int(event.floor), self.robot_position(),
                           event.section or "", event.shelf or "", target)
 
@@ -426,7 +438,7 @@ class ScreenComposer:
             p = self.progress
             heading = {"NAVIGATING": "Returning books", "AT_SHELF": "Putting books back", "ANNOUNCE": "Excuse me",
                        "HOMING": "Heading home"}[leaf]
-            destination = "home" if leaf == "HOMING" else (f"the {p.section} section" if p and p.section else
+            destination = "home" if leaf == "HOMING" else (section_label(p.section) if p and p.section else
                                                          (f"shelf {p.shelf}" if p and p.shelf else ""))
             detail = self.text if leaf == "ANNOUNCE" else (f"Shelf {p.shelf}, level {p.floor}" if p and p.shelf else "")
             if p is not None and p.phase == "unavailable":       # the link to the base is down, or it is not localised
@@ -527,5 +539,5 @@ class ScreenComposer:
         if found is None:
             return None
         floor, section = found
-        return directions(self.plan, "section", f"the {section.name} section", floor.level, self.robot_position(),
+        return directions(self.plan, "section", section_label(section.name), floor.level, self.robot_position(),
                           section.name)

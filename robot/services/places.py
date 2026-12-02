@@ -35,14 +35,24 @@ FACILITIES = {
     "exit": ("the exit", "is", ["exit", "way out", "get out", "emergency exit", "fire exit"]),
     "entrance": ("the entrance", "is", ["entrance", "main door", "way in"]),
 }
+# The robot's own station (data/floorplan.yaml `station:`, where it waits for visitors and starts AMCL): a place it can take
+# people to, like a section. No bare "home" or "base": "I have to go home" is a goodbye.
+STATION_NAMES = ["station", "stations", "charging station", "docking station", "your station", "base station",
+                 "home base", "your base", "your home", "dock", "starting point", "start point", "where you started",
+                 "where you wait"]
 NEEDS_CUE = ("exit", "entrance")       # a bare "exit" may mean "I am leaving": only with "where" or "the"
 FUZZY_MIN = 0.75           # how alike a loosely typed title must be
 TIE = 0.05                 # candidates closer than this are ambiguous
 
 
+def section_label(name: str) -> str:
+    """"the Fiction section", but "Section 1" (not "the Section 1 section")."""
+    return name if re.match(r"(?i)section\b", name) else f"the {name} section"
+
+
 @dataclass
 class Place:
-    kind: str                          # book | section | floor | facility | ambiguous
+    kind: str                          # book | section | floor | facility | station | ambiguous
     title: str                         # what to call it ("Dune", "the History section", "Level 2")
     isbn: str = ""
     section: str = ""
@@ -57,7 +67,7 @@ class Place:
     def choice_id(self) -> str:
         """The UserChoice id that picks this place (see Dialogue.on_choice)."""
         return {"book": f"where:{self.isbn}", "section": f"section:{self.section}",
-                "floor": f"floor:{self.floor}"}.get(self.kind, "")
+                "floor": f"floor:{self.floor}", "station": "station"}.get(self.kind, "")
 
 
 class PlaceResolver:
@@ -85,7 +95,7 @@ class PlaceResolver:
     # ---- the steps ----
     def resolve(self, text: str) -> Optional[Place]:
         text = text.lower()
-        for step in (self.title_in, self.facility_in, self.floor_in, self.section_in, self.topic_in, self.fuzzy_title):
+        for step in (self.title_in, self.station_in, self.facility_in, self.floor_in, self.section_in, self.topic_in, self.fuzzy_title):
             place = step(text)
             if place is None:
                 continue
@@ -109,6 +119,18 @@ class PlaceResolver:
         if level is None or level not in self.floors():
             return None
         return Place("floor", f"Level {level}", floor=level)
+
+    def station_in(self, text: str) -> Optional[Place]:
+        """The robot's station ("take me to the station", "where is your charging station"), when the plan has one."""
+        if self.plan is None or self.plan.station is None:
+            return None
+        if any(re.search(rf"\b{re.escape(n)}\b", text) for n in STATION_NAMES):
+            return self.station_place()
+        return None
+
+    def station_place(self) -> Optional[Place]:
+        station = self.plan.station if self.plan is not None else None
+        return Place("station", "the station", floor=station.level) if station is not None else None
 
     def facility_in(self, text: str) -> Optional[Place]:
         """The toilets, the help desk, the exit or the entrance, when the text names one (spelt as in FACILITIES)."""
@@ -154,7 +176,7 @@ class PlaceResolver:
         floor, shelves = self.sections().get(name, (None, []))
         if floor is None and self.plan is not None and (found := self.plan.where_section(name)):
             floor = found[0].level
-        return Place("section", f"the {name} section", section=name, floor=floor,
+        return Place("section", section_label(name), section=name, floor=floor,
                      shelf=sorted(s.id for s in shelves)[0] if shelves else "", topic=topic)
 
     def section_in(self, text: str) -> Optional[Place]:

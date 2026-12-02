@@ -66,7 +66,7 @@ from robot.events import (ThinkingEnded, ThinkingStarted, BookDropped, BookFocus
                           StateTransition, StoringBook, UserChoice, UserUtterance)
 from robot.core.expectations import expect_anything_else, expect_choice, expect_guide, expect_lend, match_answers
 from robot.core.intents import POLITE, STOP, IntentRouter, edit_cost, normalise
-from robot.services.places import FACILITIES, Place, PlaceResolver
+from robot.services.places import FACILITIES, Place, PlaceResolver, section_label
 from robot.persona import NAME
 from robot.services.book_graph import Location
 from robot.services.books import title_key
@@ -569,6 +569,7 @@ class Dialogue:
         self.patrol_index = 1                               # the stop it is going to next (0 is the station: it starts there)
         self.patrol_failures = 0                            # stops in a row it could not reach
         self.nav_blocked: Optional[str] = None              # why the trip waits: the link is down, the base is not localised...
+        self.here: Optional[tuple] = None                    # (x, y) of the base when it reports a localised pose
         self.nav_blocked_at = 0.0
         self.nav_held: Optional[str] = None                 # the base hit something (bumper): nothing is sent until the operator resumes
         self.nav_attempts = 0                               # tries made at the current target
@@ -1344,7 +1345,7 @@ class Dialogue:
                               if sh.section.lower() == str(name).lower() and sh.has_pose), key=lambda sh: sh.id)
             if shelves:
                 sh = shelves[0]
-                out.append({"name": f"the {sh.section} section", "x": sh.map_x, "y": sh.map_y, "yaw": sh.map_yaw})
+                out.append({"name": section_label(sh.section), "x": sh.map_x, "y": sh.map_y, "yaw": sh.map_yaw})
             elif name not in getattr(self, "_patrol_missing", set()):
                 self._patrol_missing = getattr(self, "_patrol_missing", set()) | {name}
                 log.warning("[patrol] %r in patrol.route is neither the station nor a section with a shelf pose: left out", name)
@@ -1728,7 +1729,7 @@ class Dialogue:
         """Signal without starting a conversation. A style that speaks gets a soft chime and a light pattern; a quiet
         one only the light pattern and the text on the screen."""
         stop = self.stops[0] if self.stops else None
-        where = f"the {stop.section} section" if stop and stop.section else "their shelves"
+        where = section_label(stop.section) if stop and stop.section else "their shelves"
         self.show(f"Excuse me, I'm returning books to {where}.")
         await self.progress("announcing", stop)
         if self.style_speaks():
@@ -1805,6 +1806,7 @@ class Dialogue:
         await self.maybe_resume_navigation(force=True)
 
     async def on_pose(self, event: PoseUpdated) -> None:
+        self.here = (event.x, event.y) if event.localised else None   # where the base is ("we're at the station now")
         if self.nav_blocked:
             await self.maybe_resume_navigation()
 
@@ -2106,7 +2108,7 @@ class Dialogue:
         books", "take me to science fiction", "what's on level 2"; None if they do not ask about a place."""
         if self.finder is None:
             return None
-        take_me = bool(re.search(r"\b(?:take|guide|lead|walk|bring) (?:me|us)\b|\bgo to\b|\bhead to\b", text))
+        take_me = bool(re.search(r"\b(?:take|guide|lead|walk|bring) (?:me|us)\b|\bgo to\b|\bhead to\b|\bthe way to\b", text))
         asks_where = bool(re.search(r"\bwhere\b|\b(?:section|area|aisle|floor|level)s?\b|\bbrowse\b|\bshow me\b|"
                                     r"\bfind\b|\bwhat(?:'s| is) on\b", text))
         if not (take_me or asks_where):
@@ -2168,6 +2170,9 @@ class Dialogue:
         if place.kind == "facility":
             await self.tell_facility(place)
             return
+        if place.kind == "station":
+            await self.tell_station(take_me)
+            return
         shelves = [s for s in self.finder.graph.shelves.values() if s.section == place.section] \
             if self.finder is not None and self.finder.graph is not None else []
         if not shelves:
@@ -2179,6 +2184,34 @@ class Dialogue:
                     "topic" if place.topic else "section")
         self.guide_target = self.target_for_area(area)
         await (self.guide() if take_me else self.tell_area(area, self.guide_target))
+
+    def station_target(self) -> Optional[GuideTarget]:
+        station = self.plan.station if self.plan is not None else None
+        if station is None:
+            return None
+        return GuideTarget("", "the station", Location("", "", "", station.level, None, station.x, station.y, station.yaw))
+
+    async def tell_station(self, take_me: bool) -> None:
+        """The robot's station (data/floorplan.yaml `station:`): where it is, and the offer to take them; or straight there."""
+        target = self.station_target()
+        if target is None:
+            await self.say("I don't have my station on the map yet.", "neutral")
+            return
+        self.guide_target = target
+        here, loc = self.here, target.location
+        if here is not None and abs(here[0] - loc.map_x) + abs(here[1] - loc.map_y) <= 0.6:
+            self.awaiting_guide = False
+            await self.publish_location(target)
+            await self.say("We're at the station now: this is where I wait for visitors.", "happy")
+            return
+        if take_me:
+            await self.guide()
+            return
+        floor = self.plan.floor(target.location.floor) if self.plan is not None else None
+        on = f" on {floor_phrase(floor)}" if floor is not None else ""
+        self.awaiting_guide = True
+        await self.publish_location(target)
+        await self.say(f"The station is where I wait for visitors{on}. Would you like me to take you there?", "happy")
 
     async def tell_facility(self, place) -> None:
         """Where the toilets, the help desk, the exit or the entrance are, from the floor plan: the one nearest the robot
@@ -2232,14 +2265,14 @@ class Dialogue:
         loc = target.location
         if self.publish is None or loc is None or loc.floor is None:
             return
-        kind = "book" if target.isbn else "section"
+        kind = "book" if target.isbn else ("section" if loc.section else "landmark")
         await self.publish(LocationResolved(kind, target.title, target.isbn, loc.section, loc.floor, loc.shelf,
                                             loc.map_x, loc.map_y, take_me))
 
     @staticmethod
     def target_for_area(area) -> GuideTarget:
         shelf = area.shelf
-        label = f"the {area.name} section" if area.kind == "section" else f"the {area.name} books"
+        label = section_label(area.name) if area.kind == "section" else f"the {area.name} books"
         return GuideTarget("", label, Location("", shelf.id, shelf.section, shelf.floor, shelf.zone, shelf.map_x,
                                                shelf.map_y, shelf.map_yaw))
 
@@ -2247,9 +2280,9 @@ class Dialogue:
         shelf = area.shelf
         shelves = " and ".join(area.shelves) if len(area.shelves) <= 2 else f"{area.shelves[0]} to {area.shelves[-1]}"
         if area.kind == "section":
-            where = f"The {area.name} section is on level {shelf.floor}, on shelf {shelves}."
+            where = f"{section_label(area.name)[0].upper()}{section_label(area.name)[1:]} is on level {shelf.floor}, on shelf {shelves}."
         else:
-            where = (f"Books about {area.name} are in the {shelf.section} section on level {shelf.floor}, "
+            where = (f"Books about {area.name} are in {section_label(shelf.section)} on level {shelf.floor}, "
                      f"on shelf {shelf.id}.")
         offer = " Would you like me to guide you there?" if target.can_drive else ""
         self.awaiting_guide = target.can_drive

@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from robot.services.books import title_key
-from robot.services.places import FACILITIES, NEEDS_CUE
+from robot.services.places import FACILITIES, NEEDS_CUE, STATION_NAMES
 
 CONTRACTIONS = {"i'm": "i am", "im": "i am", "that's": "that is", "thats": "that is", "it's": "it is", "what's": "what is",
                 "whats": "what is", "where's": "where is", "wheres": "where is", "who's": "who is", "let's": "let us",
@@ -82,6 +82,7 @@ INTEREST_PATTERNS = (
 INTENT_WORDS = frozenset(w for group in (PHRASES.values(), [WHERE_CUES, GUIDE_CUES]) for ph in group for p in ph
                          for w in p.split()) - {"about", "like", "similar", "related", "find", "show", "take", "back"}
 INTENT_WORDS |= frozenset(w for _, _, names in FACILITIES.values() for n in names for w in n.split())
+INTENT_WORDS |= frozenset(("station", "stations", "charging", "docking"))   # not "robot", "home" or "base": "I, Robot" is a title
 FILLER_WORDS = ("book", "books", "novel", "novels", "read", "reads", "story", "stories", "stuff", "please", "titles")
 
 DEFAULTS = {"word_similarity": 0.8, "short_word_similarity": 0.85, "min_confidence": 0.7, "ambiguity_margin": 0.15,
@@ -453,12 +454,28 @@ class IntentRouter:
             coverage = len({words[i] for i in covered} & content) / len(content) if content else 1.0
             add("where", sim * (0.55 + 0.45 * coverage) if coverage < 1.0 else sim, take_me=take_me, label=f"facility {kind}",
                 place=self.resolver.facility_place(kind, named_floor[0].floor if named_floor else None))
+        station = self.resolver.station_place() if self.resolver is not None else None
+        if station is not None:                                         # the robot's own station: a place it can take people to
+            matches = [(m[0], set(m[1])) for n in STATION_NAMES if (m := self.match_phrase(words, n.split()))]
+            if matches:
+                sim, used = max(matches, key=lambda m: (m[0], len(m[1])))
+                covered = used | explained_extra
+                coverage = len({words[i] for i in covered} & content) / len(content) if content else 1.0
+                add("where", sim * (0.55 + 0.45 * coverage) if coverage < 1.0 else sim, take_me=take_me, label="station",
+                    place=station)
         if any(c.label.startswith("facility") for c in cand):          # "the toilets on level 3" is not also "what is on level 3"
             cand = [c for c in cand if not (c.intent == "where" and c.place is not None and c.place.kind == "floor")]
         if has_book and place_cue and any(w in ("it", "this", "that") for w in words) and not any(c.intent == "where" for c in cand):
             add("where", 0.9, label="where is it (the book on the pad)", take_me=take_me)
         if best_title and not cand:
             add("title", best_title[1] * 0.9, isbn=isbn, label="title")
+        if any(c.label == "station" for c in cand):                    # "take me back to the station" is not returning a book
+            cand = [c for c in cand if c.intent != "return"]
+        if not take_me and any(c.intent == "guide" for c in cand) and any(c.intent == "where" and c.place is not None for c in cand):
+            take_me = True                                             # "show me the way to Section 1": take them there
+            for c in cand:
+                if c.intent == "where" and c.place is not None:
+                    c.take_me = True
         if take_me and any(c.intent == "where" and c.place is not None for c in cand):
             cand = [c for c in cand if c.intent != "guide"]          # "guide me to Section 1": that place, not the book on the pad
         cand.sort(key=lambda c: (-c.confidence, PRIORITY.index(c.intent)))
