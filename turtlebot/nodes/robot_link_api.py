@@ -25,6 +25,7 @@
 #   --print-address    print the address it would bind to and exit
 
 import logging
+import math
 import os
 import queue
 import signal
@@ -65,8 +66,33 @@ DEFAULTS = {
 LOCALISERS = {
     "rtabmap": {"localization_topic": "/rtabmap/localization_pose", "localiser_node": "/rtabmap/rtabmap", "loc_max_covariance": 1.0},
     "amcl": {"localization_topic": "/amcl_pose", "localiser_node": "/amcl", "loc_max_covariance": 0.1,
-             "still_dist_m": 0.12, "still_turn_deg": 10.0},
+             "still_dist_m": 0.12, "still_turn_deg": 10.0, "first_fix_service": "/request_nomotion_update"},
 }
+
+# AMCL publishes /amcl_pose for the start pose (set_initial_pose.py) and then nothing while the robot stands still. If that one
+# message is missed, or arrives before the first /odom (so "stood still since" cannot be judged: robot_link/core.py on_odom),
+# the base never counts as localised and every goal is refused as NOT LOCALISED (2026-11-30 13:18-13:59). So until the first
+# localisation arrives, AMCL is asked to update without motion (/request_nomotion_update, std_srvs/Empty): it re-weighs its
+# particles where they are and publishes /amcl_pose. It moves nothing and does not change the estimate. RTAB-Map publishes
+# on its own, so it needs none.
+FIRST_FIX_EVERY_S = 10.0
+
+
+def ask_for_first_fix(has_fix, call, stopping, every_s=FIRST_FIX_EVERY_S, say=log.info):
+    """Call `call()` (the localiser's no-motion update) now and every `every_s` until `has_fix()` or `stopping` is set.
+    A failing call (no such service yet: AMCL still starting) is retried the same way. Returns how many calls were made."""
+    calls = 0
+    while not stopping.is_set() and not has_fix():
+        try:
+            call()
+            calls += 1
+            if calls == 1:
+                say("asked the localiser for its pose (no-motion update): AMCL is silent while the robot stands still")
+        except Exception as exc:                                          # the service is not up yet, or ROS is restarting
+            say("could not ask the localiser for its pose yet (%s): trying again in %g s" % (exc, every_s))
+        if stopping.wait(every_s):
+            break
+    return calls
 
 
 def convert(text, like):
@@ -218,7 +244,52 @@ class RosBackend(Backend):
         tf2_ros.TransformListener(self.tf_buffer)
         threading.Thread(target=self._tf_loop, name="tf", daemon=True).start()
         threading.Thread(target=self._goal_worker, name="goals", daemon=True).start()
+        if getattr(p, "first_fix_service", None):
+            threading.Thread(target=self._first_fix, name="first-fix", daemon=True).start()
         rospy.on_shutdown(self.restore_speed)
+
+    def relocalise(self, at_station):
+        """The Localise button: AMCL's no-motion update, or the station pose on /initialpose (as set_initial_pose.py at start)."""
+        service = getattr(self.p, "first_fix_service", None)
+        if not service:
+            raise Unsupported()
+        rospy = self.rospy
+        if at_station:
+            import set_initial_pose as sip
+            from geometry_msgs.msg import PoseWithCovarianceStamped
+            try:
+                x, y, yaw = sip.station_pose(sip.DEFAULT_FLOORPLAN)
+            except ValueError as exc:
+                raise Unavailable("no station pose: %s" % exc)
+            if getattr(self, "initialpose_pub", None) is None:
+                self.initialpose_pub = rospy.Publisher("/initialpose", PoseWithCovarianceStamped, queue_size=1, latch=True)
+                time.sleep(0.5)                                          # let AMCL connect to the new publisher
+            msg = PoseWithCovarianceStamped()
+            msg.header.frame_id = self.p["map_frame"]
+            msg.header.stamp = rospy.Time.now()
+            msg.pose.pose.position.x, msg.pose.pose.position.y = x, y
+            msg.pose.pose.orientation.z, msg.pose.pose.orientation.w = math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+            msg.pose.covariance = sip.covariance(0.15, math.radians(8.0))
+            self.initialpose_pub.publish(msg)
+            return "sent the station pose (%.2f, %.2f, %.2f rad) to AMCL" % (x, y, yaw)
+        from std_srvs.srv import Empty
+        try:
+            rospy.wait_for_service(service, timeout=2.0)
+            rospy.ServiceProxy(service, Empty)()
+        except Exception as exc:
+            raise Unavailable("%s did not answer: %s" % (service, exc))
+        return "asked AMCL to check where the robot is (no-motion update)"
+
+    def _first_fix(self):
+        from std_srvs.srv import Empty
+        proxy = self.rospy.ServiceProxy(self.p.first_fix_service, Empty)
+
+        def call():
+            self.rospy.wait_for_service(self.p.first_fix_service, timeout=2.0)
+            proxy()
+        calls = ask_for_first_fix(lambda: self.core.loc_count > 0, call, self.stopping)
+        if calls and self.core.loc_count > 0:
+            log.info("the localiser answered: the robot is on the map (after %d request%s)", calls, "" if calls == 1 else "s")
 
     # ------------------------------------------------------------------ what ROS says
     def _localization(self, m):
@@ -398,6 +469,7 @@ class Params(dict):
             raise SystemExit("_localiser:=%s is not one of %s" % (self["localiser"], ", ".join(sorted(LOCALISERS))))
         for key in ("localization_topic", "localiser_node"):
             self[key] = self[key] or profile[key]
+        self.first_fix_service = profile.get("first_fix_service")
         values = {k: v for k, v in self.cli.items() if k in Settings().__dict__}
         for key in ("loc_max_covariance", "still_dist_m", "still_turn_deg"):
             if key in profile:

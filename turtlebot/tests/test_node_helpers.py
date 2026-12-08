@@ -133,3 +133,36 @@ class AddressTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FirstFixTest(unittest.TestCase):
+    """AMCL's start-pose /amcl_pose goes out before robot_link_api listens: the node asks for a no-motion update until one arrives."""
+
+    def test_amcl_asks_rtabmap_does_not(self):
+        self.assertEqual(node.Params(["_localiser:=amcl"]).first_fix_service, "/request_nomotion_update")
+        self.assertIsNone(node.Params(["_localiser:=rtabmap"]).first_fix_service)
+
+    def test_asks_until_the_first_localisation_arrives(self):
+        fixes, calls = [False], []
+
+        def call():
+            calls.append(1)
+            if len(calls) == 2:
+                fixes[0] = True                     # AMCL published /amcl_pose after the second request
+        n = node.ask_for_first_fix(lambda: fixes[0], call, threading.Event(), every_s=0.001, say=lambda t: None)
+        self.assertEqual(n, 2)
+
+    def test_nothing_is_asked_when_already_localised(self):
+        self.assertEqual(node.ask_for_first_fix(lambda: True, lambda: 1 / 0, threading.Event(), every_s=0.001, say=lambda t: None), 0)
+
+    def test_a_missing_service_is_retried_and_stopping_ends_it(self):
+        stop, said, tries = threading.Event(), [], []
+
+        def call():
+            tries.append(1)
+            if len(tries) >= 3:
+                stop.set()
+            raise RuntimeError("service /request_nomotion_update not available")
+        n = node.ask_for_first_fix(lambda: False, call, stop, every_s=0.001, say=said.append)
+        self.assertEqual((n, len(tries)), (0, 3))
+        self.assertTrue(all("trying again" in s for s in said))

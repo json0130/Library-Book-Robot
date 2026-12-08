@@ -130,6 +130,13 @@ A cable pulled out, the Jetson crashing or rebooting, or a stalled network there
 
 Request: `{"m_s": 0.3}` → `{"ok": true, "applied": 0.25}`. The Jetson sends the interaction style's speed limit whenever the style changes (0.3 / 0.5 / 0.6 m/s). The Dell applies `min(m_s, its own limit)` to the DWA planner's `max_vel_x` (dynamic_reconfigure on `/move_base/DWAPlannerROS`; the limit is `_max_speed_limit`, 0.25 m/s as in `turtlebot/config/hokuyo_costmap.yaml`; the velocity smoother's 0.8 m/s is not touched) and reports what it applied. It never goes below 0.05 m/s. `404` means this base cannot do it (the local planner is not DWA, or it is switched off): the Jetson then never asks again. `503` means `move_base` is not running right now: the Jetson asks again when the link comes back. The original `max_vel_x` is put back when the API stops.
 
+### `POST /api/localise` (optional, AMCL only)
+
+The operator page's **Localise** button. Request: `{"at_station": false}` → `{"ok": true, "done": "asked AMCL to check where the robot is (no-motion update)", "at_station": false, "was_localised": false}`.
+- `at_station: false`: AMCL's `/request_nomotion_update`. Nothing moves and the estimate stays; AMCL re-weighs its particles and publishes `/amcl_pose`, so a robot that is where AMCL thinks it is becomes `localised` again (AMCL is otherwise silent while the robot stands still).
+- `at_station: true`: the station pose of `data/floorplan.yaml` on `/initialpose`, as `set_initial_pose.py` sends at start. **The robot must be standing on its station**, or AMCL starts from the wrong place. Refused with `409 busy` while a goal is being driven or the wheels turn.
+- The answer only says what was asked; whether it worked shows in `/api/state` (`pose.localised`) a moment later. `404` means the localiser cannot be asked (RTAB-Map), `503` that ROS or AMCL does not answer.
+
 ### `GET /api/map` (optional)
 
 The base's occupancy map, so the Jetson's operator page can draw it and let a person pick where to go. `404` means this Dell has no map endpoint; the Jetson then shows no map page and everything else works.
@@ -285,6 +292,7 @@ The robot also compares the Dell's `time` with its own on every health check and
 | `noise` | `/noise_reading` (`[overall, left, right, balance]` in dBFS) from `noise_logger.py`; with `~/noise_calibration.json` the API adds the offsets and reports `dB` |
 | `robot_noise` | `/robot_speaking` (`Bool`, our own flag) and `/odom` twist |
 | `POST /api/max_speed` | dynamic_reconfigure `/move_base/DWAPlannerROS`, `max_vel_x` |
+| `POST /api/localise` | AMCL's `/request_nomotion_update` (std_srvs/Empty), or the station pose on `/initialpose` |
 | `battery` | `/mobile_base/sensors/core` (`kobuki_msgs/SensorState.battery`, tenths of a volt) |
 | `outside_map` | `/map_clean` (else `/map`): outside the grid, or a cell that is a known obstacle (with `--amcl` that includes the keep-out zones) |
 | `bumper` | `/mobile_base/events/bumper` (`PRESSED`), `/mobile_base/events/cliff` (`CLIFF`), `/mobile_base/events/wheel_drop` (`DROPPED`); the Kobuki safety controller (on `cmd_vel_mux`'s safety input, priority 10, above navigation's 5) does the backing off |

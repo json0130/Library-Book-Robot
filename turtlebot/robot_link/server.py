@@ -21,7 +21,7 @@ DRAIN_LIMIT = 1024 * 1024               # an over-long body is read and dropped 
 SOCKET_TIMEOUT_S = 5.0
 
 GETS = {"/api/health", "/api/state", "/api/map"}
-POSTS = {"/api/goal", "/api/cancel", "/api/speaking", "/api/heartbeat", "/api/max_speed"}
+POSTS = {"/api/goal", "/api/cancel", "/api/speaking", "/api/heartbeat", "/api/max_speed", "/api/localise"}
 
 
 def number(body: dict, key: str) -> Optional[float]:
@@ -162,6 +162,11 @@ class Handler(BaseHTTPRequestHandler):
             if number(body, "t") is None:
                 return self.fail(400, "bad_request", "t (a number) is needed")
             return self.reply(*core.handle_heartbeat())
+        if path == "/api/localise":
+            at_station = body.get("at_station", False)
+            if not isinstance(at_station, bool):
+                return self.fail(400, "bad_request", "at_station must be true or false")
+            return self.reply(*core.handle_localise(at_station))
         if path == "/api/max_speed":
             m_s = number(body, "m_s")
             if m_s is None or m_s <= 0:
