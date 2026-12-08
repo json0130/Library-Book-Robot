@@ -49,6 +49,38 @@ def isbn_for(text: str, finder=None) -> Optional[str]:
     return found[0].isbn13 if found else None
 
 
+def load_finder(say: Callable):
+    """The catalogue, to say which book a tag is; None (with a note) when it cannot be loaded."""
+    try:
+        from robot.app import build_finder
+        from robot.config import load_config
+        return build_finder(load_config())
+    except Exception as exc:
+        say(f"(catalogue not loaded: {exc}; only the tag numbers are shown)")
+        return None
+
+
+def book_line(read, tags: dict, finder) -> str:
+    """What the robot would take this read as: "BOOK: Dune by Frank Herbert, shelf 1-FIC-A, Fiction section, level 1"."""
+    if read.kind == "uid":
+        isbn = tags.get(read.value)
+        if not isbn:
+            return "NOT REGISTERED: python tools/rfid_register.py, hold this tag, then type the book's ISBN or title"
+    elif read.kind == "isbn":
+        isbn = to_isbn13(read.value)
+    else:
+        found = finder.titles_in(read.value)
+        isbn = found[0].isbn13 if found else None
+        if not isbn:
+            return f"no book titled {read.value!r} in the catalogue"
+    book = next((b for b in finder.catalog.books if b.isbn13 == isbn), None)
+    if book is None:
+        return f"ISBN {isbn} is not in the catalogue (data/catalog.csv)"
+    loc = finder.locate(isbn)
+    where = loc.describe() if loc is not None else ""
+    return f"BOOK: {book.title}" + (f" by {book.author}" if book.author else "") + (f", {where}" if where else "")
+
+
 def register(read_line: Callable, ask: Callable, say: Callable, tags_path=TAGS, isbn: Optional[str] = None, finder=None, timeout_s: float = 60.0) -> int:
     say("Hold the tag to the reader ...")
     read = read_one(read_line, say, timeout_s)
@@ -117,6 +149,7 @@ def main(argv=None, ask: Callable = input, say: Callable = print, opener: Option
     read_line = lambda: handle.readline()
     try:
         if args.listen:
+            finder = None if args.no_catalog else load_finder(say)
             say(f"listening on {args.port} at {args.baud} baud (Ctrl-C ends). Hold a tag to the reader.")
             try:
                 while True:
@@ -124,16 +157,11 @@ def main(argv=None, ask: Callable = input, say: Callable = print, opener: Option
                     if line:
                         read = parse_line(line)
                         say(f"{line!r:<40} -> " + (f"{read.kind}: {read.shown}" if read else "not a tag (ignored)"))
+                        if read is not None and finder is not None:
+                            say("    " + book_line(read, load_tags(args.tags), finder))
             except KeyboardInterrupt:
                 return 0
-        finder = None
-        if not args.no_catalog:
-            try:
-                from robot.app import build_finder
-                from robot.config import load_config
-                finder = build_finder(load_config())
-            except Exception as exc:
-                say(f"(catalogue not loaded: {exc}; type an ISBN)")
+        finder = None if args.no_catalog else load_finder(say)
         return register(read_line, ask, say, args.tags, args.isbn, finder)
     finally:
         try:
