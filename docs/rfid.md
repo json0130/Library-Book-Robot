@@ -24,6 +24,10 @@ Put `rfid/rfid_uid.ino` on the Arduino (library "MFRC522"). It sends one line pe
 `rfid/rfid_write.ino` and `rfid_read.py` are the first version from the rfid branch (titles written into the sketch); the robot understands its
 lines too (`DUNE`), by matching the catalogue title, but registering tags in a file is easier than editing the sketch for every book.
 
+If nothing arrives, upload `rfid/rfid_check/rfid_check.ino` and open the Serial Monitor at 9600 baud: every 2 s it says whether the reader
+answers (`reader version 0x92` = wired right; `0x00` or `0xFF` = check 3.3V, GND and D9-D13) and prints any tag held to it. Then put
+`rfid_uid.ino` back. Nothing may be wired to D0/D1 (the USB serial line), and the reader takes 3.3V, not 5V.
+
 ## Register a tag to a book
 
 The tag only carries a number. `data/rfid_tags.csv` says which book it is (`uid,isbn,title`). It already has the two tags named in `rfid_write.ino`.
