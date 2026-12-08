@@ -13,8 +13,16 @@
 set -e
 cd "$(dirname "$0")"
 
-sudo apt-get update -qq
-sudo apt-get install -y ffmpeg alsa-utils portaudio19-dev python3-pip python3-dev python3-venv
+# Only the packages that are missing: an installed one is left as it is, so a held package (e.g. a
+# Jetson's own ffmpeg build, held so apt does not swap it) does not stop the install.
+MISSING=()
+for p in ffmpeg alsa-utils portaudio19-dev python3-pip python3-dev python3-venv; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q " ok installed" || MISSING+=("$p")
+done
+if [ ${#MISSING[@]} -gt 0 ]; then
+    sudo apt-get update -qq
+    sudo apt-get install -y "${MISSING[@]}"
+fi
 
 PY=python3
 if ! $PY -c 'import sys; sys.exit(sys.version_info < (3, 8))'; then
