@@ -1,0 +1,18 @@
+name: misheard_repair
+description: >-
+  Speech recognition garbles the visitor twice in a row. After the second miss the robot must repair (say it did not
+  catch that and show what can be said as buttons) instead of guessing; the visitor then taps a button and returns a book.
+zones: [quiet, common]
+steps:
+  - engage
+  - say: ["purple monkey dishwasher", "flibber jabber wonky"]
+  - say: ["hmm blah blah", "wobble wibble"]
+  - tap: "Return a book"
+  - place_book: random
+  - dropped
+  - say: ["that's all, thanks", "I'm done"]
+  - wait: {until_state: IDLE, timeout: 150}
+expect:
+  - {view_field: {view: options, field: prompt, matches: "didn.t catch"}, zones: [quiet], note: "the repair is shown on the screen in the quiet zone"}
+  - {require_phrases_any: ["didn't catch"], zones: [common], note: "said aloud in the common zone"}
+  - {state_path: [ENGAGED.OFFER, ENGAGED.AWAIT_BOOK, ENGAGED.STORE, ENGAGED.FAREWELL]}

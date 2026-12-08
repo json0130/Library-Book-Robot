@@ -52,3 +52,42 @@ returning_interrupted:          # the robot is busy putting books back; a person
   1: []                       # asks where the history section is, or what is on a floor (the visitor then finishes)
   2: []                       # says they are finished
   3: []                       # the same kind of question in the other branch (the visitor then walks away)
+
+full_visit:                     # the whole demo: the visitor has placed a book on the pad
+  1: []                       # asks what the book is about
+  2: []                       # asks who wrote it
+  3: []                       # says they want to give the book back
+  4: []                       # asks where the toilets are
+  5: []                       # says they are finished
+
+leaves_while_thinking:          # the visitor has placed a book on the pad (and walks off before the answer comes)
+  1: []                       # asks what the book is about
+
+llm_down:                       # the visitor has placed a book on the pad
+  1: []                       # asks what the book is about
+  2: []                       # asks who wrote it
+  3: []                       # asks for something similar
+  4: []                       # says they are finished
+
+llm_flaky:                      # the visitor has placed a book on the pad
+  1: []                       # asks what the book is about
+  2: []                       # asks whether it suits a beginner or is a hard read (the catalogue does not say)
+  3: []                       # asks for something similar
+  4: []                       # says they are finished
+
+misheard_repair:                # speech recognition garbles the visitor twice
+  1: []                       # something garbled that is no request at all (nonsense words)
+  2: []                       # more garbled nonsense
+  3: []                       # says they are finished (after returning a book)
+
+slow_llm_barge_in:              # the visitor has placed a book on the pad
+  1: []                       # asks what the book is about
+  2: []                       # cuts in before the answer: changes their mind and just wants to give the book back
+  3: []                       # says they are finished
+
+small_talk:                     # no book: just chatting
+  1: []                       # asks how the robot is
+  2: []                       # asks for a joke
+  3: []                       # asks about the weather outside
+  4: []                       # asks the robot's favourite colour
+  5: []                       # says they are finished

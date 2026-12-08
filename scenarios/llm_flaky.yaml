@@ -1,0 +1,23 @@
+name: llm_flaky
+description: >-
+  The LLM misbehaves in three ways in one visit: an empty explanation, a question it takes too long to answer (a
+  timeout), and a recommendation that names no catalogue book. Each must be replaced by the catalogue's own words;
+  the made-up book must never be said.
+zones: [quiet, common]
+llm:
+  - {for: explain, reply: "", note: "an empty answer"}
+  - {for: answer, fail: timeout, delay_s: 1.5}
+  - {for: recommend, reply: "You would love The Encyclopedia of Cheese, a delightful read about dairy."}
+steps:
+  - engage
+  - place_book: random
+  - say: ["what is this book about?", "tell me about {title}"]
+  - say: ["is it good for a beginner?", "would a child like it?", "is it a hard read?"]
+  - say: ["can you suggest something similar?", "what else would I like?"]
+  - say: ["that's all, thanks", "I'm done"]
+  - wait: {until_state: IDLE, timeout: 60}
+expect:
+  - {state_path: [ENGAGED.SCAN, ENGAGED.ANSWER, ENGAGED.RECOMMEND, ENGAGED.FAREWELL]}
+  - {llm_fallback: [explain, answer, recommend], with_llm: [script]}
+  - {forbid_phrases: ["Encyclopedia of Cheese", "dairy"], note: "a book the LLM made up is never recommended"}
+  - {book_list_valid: true}

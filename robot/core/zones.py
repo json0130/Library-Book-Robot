@@ -7,6 +7,8 @@ Precedence, from the first that applies:
     2. noise       the live microphone (perception/noise.py): a room that has been loud for a while is common, one that has
                    been quiet for a while is quiet, whatever the map says (with hysteresis; no answer until there is enough data).
                    Only with `noise.decides_zone: true` (the default); with false the live level is shown but the map decides.
+                   The readings belong to the place they were heard: once the base is `noise.forget_after_m` (1.5 m) from it
+                   they are forgotten, and the map decides until the new place has enough readings of its own.
     3. map         `zone_from_pose: true` and the base localised: with `sound_map:` set, the sound map's level where the base
                    is (services/sound_map.py, the same blend the operator page draws) when it is clearly quiet (at or below
                    noise.quiet_below_db) or common (at or above noise.common_above_db); otherwise the zone of the floor-plan
@@ -24,6 +26,7 @@ typed zone and the older instantaneous override (`noise <dB>`), exactly as befor
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
@@ -67,6 +70,8 @@ class ZoneResolver:
         self.sound_map_path = cfg.path(zones["sound_map"]) if zones.get("sound_map") else None
         self.sound_map = None
         self._sound_map_mtime: Optional[float] = None
+        self.forget_after_m = float(cfg.noise.get("forget_after_m", 1.5) or 0)   # 0 = never: one median for wherever it drives
+        self._heard_at: Optional[tuple] = None       # where the readings in the noise window were heard
         self.plan, self.sections, self.is_frozen, self.clock = plan, dict(sections or {}), is_frozen, clock
         self.level = level
         self.typed = self.default                    # the zone typed, set by the operator, or the starting one
@@ -81,9 +86,16 @@ class ZoneResolver:
 
     def on_pose(self, x: float, y: float, localised: bool) -> None:
         self.pose = (x, y, bool(localised))
+        if self._heard_at is not None and self.forget_after_m > 0 \
+                and math.hypot(x - self._heard_at[0], y - self._heard_at[1]) > self.forget_after_m:
+            self.noise.forget()                      # the base has left the place those readings describe
+            self._heard_at = None
 
     def on_noise(self, reading) -> bool:
-        return self.noise.add(reading)
+        counted = self.noise.add(reading)
+        if counted and self._heard_at is None and self.pose is not None:
+            self._heard_at = (self.pose[0], self.pose[1])
+        return counted
 
     # ---- looking the position up ----
     def _level(self) -> Optional[int]:

@@ -6,9 +6,10 @@ data/noise/noise_grid.json (written by tools/noise_map.py from the base's noise 
 soundAt): a Gaussian of SIGMA metres around each point, weighted by sqrt(readings), nothing beyond REACH metres. So the
 robot and the picture agree about where it is quiet.
 
-Used by:
+Two users:
     core/zones.py      `zones.sound_map` in config/zones.yaml: the zone where the base is, from the map (quiet at or below
                        noise.quiet_below_db, common at or above noise.common_above_db, otherwise the section's zone)
+    tools/fake_base.py the fake base's microphones report the map's level where it is (scenario runs, `--sound-map`)
 """
 
 from __future__ import annotations

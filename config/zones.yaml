@@ -27,6 +27,7 @@ noise:
   # Readings made while the robot talks or drives (robot_noise) are ignored. Only calibrated dB can be compared with these.
   window_s: 45
   min_samples: 6                   # readings needed before the median counts
+  forget_after_m: 1.5              # the readings describe a place: forget them once the base is this far from where they were heard (0 = never)
   to_common_above_db: 55
   to_quiet_below_db: 48
   uncalibrated: ignore             # a reading with calibrated=false (dBFS): ignore it, or `raw` = compare with raw_thresholds

@@ -31,11 +31,13 @@ def scenario(**overrides):
 
 
 class SpecTest(unittest.TestCase):
-    def test_the_five_scenarios_load(self):
+    def test_the_scenarios_load(self):
         found = load_all()
-        self.assertEqual(sorted(found), ["ask_about_book", "find_section", "recommend", "return_book", "returning_interrupted"])
+        self.assertEqual(sorted(found), ["ask_about_book", "find_section", "full_visit", "leaves_while_thinking", "llm_down",
+                                         "llm_flaky", "misheard_repair", "recommend", "return_book", "returning_interrupted",
+                                         "slow_llm_barge_in", "small_talk"])
         for s in found.values():
-            self.assertEqual(s.zones, ("quiet", "common"))
+            self.assertEqual(s.zones, ("common",) if s.name == "full_visit" else ("quiet", "common"))   # full_visit: its zone is the sound map's
             self.assertTrue(s.description and s.steps and s.expect)
 
     def test_bad_scenarios_name_every_problem(self):

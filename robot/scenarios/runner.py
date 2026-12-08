@@ -102,6 +102,8 @@ class Context:
     stuck: list = field(default_factory=list)
     started_real: float = field(default_factory=time.monotonic)
     run_timeout_s: float = 240.0
+    pending: Optional[bool] = None             # the last step's "wait for the robot" (with think time?), done before the next step
+    inflight: list = field(default_factory=list)   # the visitor's events still being handled (published as tasks, like real sensors)
 
     def check_time(self) -> None:
         if time.monotonic() - self.started_real > self.run_timeout_s:
@@ -122,9 +124,24 @@ def build_robot(cfg: Config, assistant_factory, clock: ScaledClock, overrides: d
     return app, drivers
 
 
+async def emit(ctx: Context, event) -> None:
+    """Publish what the visitor did the way a sensor does: in its own task, so the visitor can act again (interrupt)
+    while the robot is still handling it. settle() waits for it to be handled."""
+    ctx.inflight.append(asyncio.ensure_future(ctx.app.bus.publish(event)))
+    await asyncio.sleep(0)                                   # let it start, so the dialogue is busy with it before we look
+
+
 async def settle(ctx: Context, think: bool = True) -> None:
     """Wait until the robot has finished what it is doing (speaking, scanning), then a short visitor think time."""
     app = ctx.app
+    while ctx.inflight:
+        ctx.check_time()
+        task = ctx.inflight[0]
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+        except asyncio.TimeoutError:
+            continue
+        ctx.inflight.pop(0)
     for _ in range(6000):
         ctx.check_time()
         busy = getattr(app.dialogue.fsm, "_running", False) or (app.scanner is not None and app.scanner.scanning)
@@ -176,20 +193,36 @@ async def do_step(step, ctx: Context) -> None:
             for inner in value["steps"]:
                 await do_step(inner, ctx)
         return
+    interrupt = None
+    if isinstance(value, dict) and "interrupt" in value:
+        interrupt = float(value["interrupt"])
+        value = {k: v for k, v in value.items() if k != "interrupt"} or None
+        if kind == "place_book" and value is None:
+            value = "random"
+    if ctx.pending is not None:                 # the previous step's wait for the robot: skipped by a barge-in
+        if interrupt is None:
+            await settle(ctx, think=ctx.pending)
+        else:
+            await ctx.clock.sleep(interrupt)
+        ctx.pending = None
     ctx.step_no += 1
     base = {"step": ctx.step_no, "action": kind}
+    if interrupt is not None:
+        rec_busy = getattr(app.dialogue.fsm, "_running", False)
+        base["interrupt"] = True
+        base["robot_busy"] = bool(rec_busy)
     if kind == "engage":
         rec.add("step", **base, detail="a person engages")
-        await bus.publish(PersonEngaged((1,), source="sensor"))
+        await emit(ctx, PersonEngaged((1,), source="sensor"))
     elif kind == "busy":
         rec.add("step", **base, detail="a person is nearby but busy")
-        await bus.publish(PersonNearbyBusy((1,), source="sensor"))
+        await emit(ctx, PersonNearbyBusy((1,), source="sensor"))
     elif kind == "leave":
         rec.add("step", **base, detail="the person walks away")
-        await bus.publish(PersonLeft(source="sensor"))
+        await emit(ctx, PersonLeft(source="sensor"))
     elif kind == "dropped":
         rec.add("step", **base, detail="the pad dropped the book")
-        await bus.publish(BookDropped(source="sensor"))
+        await emit(ctx, BookDropped(source="sensor"))
     elif kind == "start_returning":
         rec.add("step", **base, detail="the operator starts a returning trip")
         await ctx.operator.run("goto", "RETURNING")
@@ -201,11 +234,11 @@ async def do_step(step, ctx: Context) -> None:
         await tap(base, value, ctx)
     elif kind == "wait":
         await wait(base, value, ctx)
-    await settle(ctx, think=kind not in ("wait", "start_returning"))
+    ctx.pending = kind not in ("wait", "start_returning")      # the robot is waited for before the next step (or the end)
 
 
 async def place_book(base: dict, value, ctx: Context) -> None:
-    isbn = value.get("isbn") if isinstance(value, dict) else value
+    isbn = value.get("isbn", "random") if isinstance(value, dict) else value
     catalogue = ctx.app.finder.catalog.books
     if isbn == "random":
         book = catalogue[ctx.rng.randrange(len(catalogue))]
@@ -222,8 +255,9 @@ async def place_book(base: dict, value, ctx: Context) -> None:
                      isbn=isbn)
     camera = ctx.app.scanner_camera
     camera.show(isbn=isbn)
-    await ctx.app.bus.publish(BookPlaced(source="sensor"))
-    if ctx.app.scanner is not None:
+    await emit(ctx, BookPlaced(source="sensor"))
+    if ctx.app.scanner is not None and not base.get("interrupt"):
+        await settle(ctx, think=False)                       # the scan starts from the dialogue's handling of BookPlaced
         await ctx.app.scanner.wait()
 
 
@@ -234,8 +268,9 @@ async def say(base: dict, value, ctx: Context) -> None:
     text, chosen, typed = choose_words(options, ctx.rng, ctx.typo_probability, ctx.speech_probability, **names)
     ctx.choices.append({"step": base["step"], "type": "paraphrase", "value": chosen, "variation": typed})
     flags = {k: True for k in ("answerable", "unanswerable") if isinstance(value, dict) and value.get(k)}
-    ctx.recorder.add("step", **base, detail=f"says: {text}", text=text, paraphrase=chosen, variation=typed, **flags)
-    await ctx.app.bus.publish(UserUtterance(text, source="sensor"))
+    ctx.recorder.add("step", **base, detail=f"says: {text}" + (" (interrupting)" if base.get("interrupt") else ""),
+                     text=text, paraphrase=chosen, variation=typed, **flags)
+    await emit(ctx, UserUtterance(text, source="sensor"))
 
 
 async def tap(base: dict, value, ctx: Context) -> None:
@@ -260,7 +295,7 @@ async def tap(base: dict, value, ctx: Context) -> None:
             return
         label, choice = match
     ctx.recorder.add("step", **base, detail=f"taps {label!r}", choice=choice)
-    await ctx.app.bus.publish(UserChoice(choice, source="screen"))
+    await emit(ctx, UserChoice(choice, source="screen"))
 
 
 async def wait(base: dict, value, ctx: Context) -> None:
@@ -290,6 +325,8 @@ async def play(scenario: Scenario, zone: str, seed: int, run_id: str, cfg: Confi
                speech_probability: Optional[float] = None, base: str = "sim") -> dict:
     """Run one scenario once in one zone. llm: ("none", None) | (host, port, 'real'|'mock'). Returns the run record.
     base: sim (the drive is a timer) or fake (tools/fake_base.py in this process: the drive goes through the link)."""
+    import copy
+    cfg = copy.deepcopy(cfg)                                         # a run may change its config (sound map, base): never the next run's
     harness = cfg.scenarios
     clock = ScaledClock(speed)
     rng = random.Random(seed)
@@ -299,25 +336,49 @@ async def play(scenario: Scenario, zone: str, seed: int, run_id: str, cfg: Confi
     root.addHandler(handler)
     started = time.time()
     factory = None
-    if llm and llm[0] != "none":
+    holder: dict = {}                                                # the Context, once it exists (the scripted LLM's {title})
+    if llm and llm[0] == "script":
+        from robot.scenarios.script_llm import ScriptedLLM
+
+        def names():
+            book = holder["ctx"].last_book if "ctx" in holder else None
+            return {"title": book.title, "author": book.author} if book else {}
+        factory = lambda app: RecordingAssistant(ScriptedLLM(scenario.llm, names), recorder)
+    elif llm and llm[0] != "none":
         from robot.services.llm import LLMClient
         timeout = float(cfg.robot["ai_server"].get("llm_timeout_s", 20))
         factory = lambda app: RecordingAssistant(LLMClient(llm[0], llm[1], timeout), recorder)
     fake = link = None
+    sound_map = scenario.setup.get("sound_map")
+    if sound_map:
+        base = "fake"                                                # the zone follows the map: only the base's pose and noise do that
     if base == "fake":
         from robot.sim.base import start_fake_base
-        cfg.zones.setdefault("noise", {})["enabled"] = False       # the scenario's zone is the run's zone, not the fake room's noise
-        cfg.zones["zone_from_pose"] = False
-        fake = start_fake_base(cfg, speed=1.0, time_scale=speed)    # it drives as much faster as the robot's own timers
+        options = {}
+        if sound_map:                                                # the robot hears the map where it drives, and decides its zone from it
+            from robot.services.sound_map import SoundMap
+            cfg.zones.setdefault("noise", {})["enabled"] = True
+            cfg.zones["zone_from_pose"] = True
+            cfg.zones["sound_map"] = sound_map
+            cfg.robot.setdefault("turtlebot", {})["poll_hz"] = 2.0 * speed     # as many readings per robot-second as the real base
+            options = {"sound_map": SoundMap.load(cfg.path(sound_map)), "reading_scale": speed}
+        else:
+            cfg.zones.setdefault("noise", {})["enabled"] = False   # the scenario's zone is the run's zone, not the fake room's noise
+            cfg.zones["zone_from_pose"] = False
+        fake = start_fake_base(cfg, speed=1.0, time_scale=speed, **options)    # it drives as much faster as the robot's own timers
         link = fake.make_link(cfg)
         cfg.robot.setdefault("navigation", {})["backend"] = "turtlebot"
     app, drivers = build_robot(cfg, factory, clock, harness.get("robot_overrides"), link)
+    if app.zones is not None:                                        # the zone's timers (dwell, noise window) in robot time
+        app.zones.clock = clock
+        app.zones.noise.clock = clock
     recorder.attach(app.bus)
     recorder.wrap_actuators(app.actuators, drivers.esp32)
     ctx = Context(app, recorder, clock, rng, zone, harness, Operator(app), typo_probability=(
         harness["typo_probability"] if typo_probability is None else typo_probability),
         speech_probability=harness["speech_probability"] if speech_probability is None else speech_probability,
         run_timeout_s=float(harness["run_timeout_s"]))
+    holder["ctx"] = ctx
     error = None
 
     async def ticker():
@@ -337,6 +398,9 @@ async def play(scenario: Scenario, zone: str, seed: int, run_id: str, cfg: Confi
         for step in (steps if steps is not None else scenario.steps):
             await do_step(step, ctx)
         await settle(ctx, think=False)
+        ctx.pending = None
+    except asyncio.CancelledError:
+        raise
     except RunAborted as exc:
         error = str(exc)
         recorder.add("error", where="run", message=error)
@@ -345,6 +409,8 @@ async def play(scenario: Scenario, zone: str, seed: int, run_id: str, cfg: Confi
         error = f"{type(exc).__name__}: {exc}"
         recorder.add("error", where="run", message=error, exception=True)
     finally:
+        for pending_task in ctx.inflight:
+            pending_task.cancel()
         task.cancel()
         try:
             await task
@@ -363,7 +429,7 @@ async def play(scenario: Scenario, zone: str, seed: int, run_id: str, cfg: Confi
               "timeline": recorder.entries, "events": recorder.event_names,
               "thresholds": harness["latency"], "timeouts": dict(app.dialogue.settings.timeouts),
               "typo_probability": ctx.typo_probability, "speech_probability": ctx.speech_probability,
-              "heldout": scenario.heldout, "base": base}
+              "heldout": scenario.heldout, "base": base, "sound_map": sound_map or ""}
     record["checks"] = [c.to_json() for c in checks_module.run_checks(record, scenario)]
     record["passed"] = all(c["passed"] for c in record["checks"])
     return record

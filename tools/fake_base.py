@@ -11,9 +11,10 @@ What it does, so the robot's link code can be exercised without ROS:
     watchdog      no heartbeat for 3 s while driving: the base stops and cancels the goal (heartbeat_timeout)
     localisation  --unlocalised-for S: goals are refused (not_localised) for the first S seconds
     noise         a level per floor-plan area (quiet sections ~38 dB, everywhere else ~62 dB) with a little jitter, new
-                  readings every 0.5 s; keyboard: + / - make it louder / quieter by 5 dB, 0 resets, d drops or restores the
+                  readings every 0.5 s; with --sound-map FILE (a noise_grid.json, robot/services/sound_map.py) the level is the
+                  map's where the base is (the section's level farther than 2.1 m from every listening point); keyboard: + / - make it louder / quieter by 5 dB, 0 resets, d drops or restores the
                   link, f fails the next goal, b "bumps" the goal being driven (it fails: bumper), q quits. While /api/speaking is true the level rises by 12 dB and the
-                  readings say robot_noise: true (the robot's own voice)
+                  readings say robot_noise: true (the robot's own voice); while it drives and 1 s after, too (its motors), as on the real base
     link drop     --drop-link-after N [--drop-for S]: from N seconds after start, connections are closed without an answer
                   (as with a pulled cable) for S seconds (default: for ever)
     --uncalibrated  reports raw dBFS (about -90 dB lower) with calibrated: false, like the real noise_logger today
@@ -95,7 +96,7 @@ class FakeBase:
                  start: Optional[tuple] = None, speed: float = 0.5, fail_rate: float = 0.0, seed: int = 1,
                  unlocalised_for: float = 0.0, uncalibrated: bool = False, level: Optional[int] = None, time_scale: float = 1.0,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
-                 replay: Optional[list] = None):
+                 replay: Optional[list] = None, sound_map=None, reading_scale: float = 1.0):
         self.token, self.plan, self.section_zone = token, plan, dict(section_zone or {})
         self.replay = [list(t) for t in (replay or [])]  # recorded tracks ([[s, x, y, yaw], ...]): each accepted goal replays the next one, in real time
         self.clock, self.wall = clock, wall
@@ -116,6 +117,9 @@ class FakeBase:
         self.last_heartbeat: Optional[float] = None
         self.speaking, self.speaking_since, self.speaking_until = False, 0.0, 0.0
         self.noise_offset_db = 0.0
+        self.moving_until = 0.0                              # readings are robot noise while driving and 1 s after, as on the real base
+        self.sound_map = sound_map                           # services.sound_map.SoundMap: the level where the base is, from the map
+        self.reading_scale = float(reading_scale)            # readings this many times as often (scenario runs at --speed N)
         self.link_dropped = False
         self.fail_next = 0                                   # goals still to fail (the keyboard's f, or a test)
         self.goal: Optional[dict] = None                     # the goal being driven or last finished
@@ -159,6 +163,7 @@ class FakeBase:
                     self.finish("succeeded", "")
                     self.note(f"arrived at ({self.x:.2f}, {self.y:.2f}) for goal {g['goal_id']} (replayed)")
                 return
+            self.moving_until = self.wall() + 1.0 / max(self.time_scale, 1e-6)
             step = min(self.speed, self.max_speed) * self.time_scale * dt
             dx, dy = g["x"] - self.x, g["y"] - self.y
             left = math.hypot(dx, dy)
@@ -204,20 +209,25 @@ class FakeBase:
                     return getattr(section, "zone", None) or self.section_zone.get(section.name.lower(), "common")
         return "common"
 
+    def level_here(self) -> float:
+        """The room's level where the base is: the sound map's, else by the section's zone."""
+        mapped = self.sound_map.level_at(self.x, self.y) if self.sound_map is not None else None
+        return mapped if mapped is not None else (QUIET_DB if self.zone_here() == "quiet" else COMMON_DB)
+
     def reading(self) -> Optional[dict]:
         now = self.wall()
-        slot = math.floor(now / READING_EVERY_S)
+        slot = math.floor(now * self.reading_scale / READING_EVERY_S)
         with self.lock:
             if self._reading is not None and self._reading[0] == slot:
                 return self._reading[1]
-            robot = self.speaking or now < self.speaking_until
-            level = (QUIET_DB if self.zone_here() == "quiet" else COMMON_DB) + self.noise_offset_db \
+            robot = self.speaking or now < self.speaking_until or now < self.moving_until
+            level = self.level_here() + self.noise_offset_db \
                 + self.rng.uniform(-1.5, 1.5) + (SPEAKING_EXTRA_DB if self.speaking else 0.0)
             level += DBFS_OFFSET if self.uncalibrated else 0.0
             balance = round(self.rng.uniform(-2.0, 2.0), 1)
             body = {"overall": round(level, 1), "left": round(level + balance / 2, 1), "right": round(level - balance / 2, 1),
                     "balance": balance, "unit": "dBFS" if self.uncalibrated else "dB", "calibrated": not self.uncalibrated,
-                    "robot_noise": bool(robot), "t": round(slot * READING_EVERY_S, 3)}
+                    "robot_noise": bool(robot), "t": round(slot * READING_EVERY_S / self.reading_scale, 3)}
             self._reading = (slot, body)
             return body
 
@@ -564,6 +574,16 @@ def read_keys(server: FakeBaseServer, stop: threading.Event) -> None:
             termios.tcsetattr(restore[0], termios.TCSADRAIN, restore[1])
 
 
+def load_sound_map(path):
+    if path is None:
+        return None
+    from robot.services.sound_map import SoundMap
+    found = SoundMap.load(path)
+    if found is None:
+        raise SystemExit(f"fake_base: {path} has no sound map (missing, unreadable or no listening points)")
+    return found
+
+
 def main(argv=None) -> int:
     from robot.config import ROOT, load_config
     cfg = load_config()
@@ -583,6 +603,8 @@ def main(argv=None) -> int:
     p.add_argument("--time-scale", type=float, default=1.0, help="drive this many times faster (demos and tests; the 3 s watchdog stays real time)")
     p.add_argument("--floorplan", type=Path, default=cfg.path(cfg.books["floorplan_path"]))
     p.add_argument("--shelves", type=Path, default=cfg.path(cfg.books["shelves_path"]))
+    p.add_argument("--sound-map", type=Path, default=None, metavar="FILE",
+                   help="report the level of this sound map (data/noise/noise_grid.json format) where the base is")
     p.add_argument("--no-max-speed", action="store_true", help="do not offer /api/max_speed (404)")
     p.add_argument("--quiet", action="store_true", help="no log lines")
     args = p.parse_args(argv)
@@ -593,7 +615,7 @@ def main(argv=None) -> int:
     plan, zones = read_sections(args.floorplan, args.shelves)
     start = tuple(float(v) for v in args.start.split(",")) if args.start else None
     base = FakeBase(args.token, plan, zones, start, args.speed, args.fail_rate, args.seed, args.unlocalised_for, args.uncalibrated,
-                    level=args.floor, time_scale=args.time_scale)
+                    level=args.floor, time_scale=args.time_scale, sound_map=load_sound_map(args.sound_map))
     base.max_speed_offered = not args.no_max_speed
     server = FakeBaseServer(base, args.host, args.port, args.drop_link_after, args.drop_for).start()
     print(f"fake_base: {server.url}  (token from {'--token' if args.token != os.environ.get('ROBOT_LINK_TOKEN') else 'ROBOT_LINK_TOKEN'}); "

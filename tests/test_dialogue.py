@@ -668,8 +668,21 @@ class BookChoicesTest(unittest.TestCase):
     def test_other_questions_without_an_llm_nudge_towards_the_pad(self):
         app = make_app()
         said = self.greetings(app)
-        run(app, UserUtterance("what is the weather like?"))
+        run(app, UserUtterance("what is the meaning of life?"))
         self.assertIn("Place a book on the pad", said[-1])
+
+    def test_the_weather_is_not_guessed(self):
+        app = make_app(llm=StubClient("Yes, it's raining outside."))
+        said = self.greetings(app)
+        run(app, UserUtterance("is it raining outside?"))
+        self.assertIn("can't see outside", said[-1])
+
+    def test_tell_me_a_joke_is_small_talk_not_tell_me_about(self):
+        app = make_app(llm=StubClient("Why did the book join the police? It wanted to go undercover."))
+        said = self.greetings(app)
+        run(app, UserUtterance("tell me a joke"))
+        self.assertIn("undercover", said[-1])
+        self.assertNotIn("Which book", " ".join(said))
 
     def test_who_are_you_after_a_book_is_answered_about_the_robot(self):
         app = self.offer(isbn=MARTIAN, llm=StubClient(error=LLMError("down")))

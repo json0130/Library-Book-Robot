@@ -181,3 +181,7 @@ The file is read again whenever it changes.
 while wins; `false` (the demo set-up), the live level is measured and shown on the console's `base:` line ("shown only") but
 the map decides. `noise.mic.update_map: false` stops the robot rebuilding the map from the Jetson's microphone every 60 s, so
 the staged map from `tools/demo_sound_map.py` stays as it is (the readings are still logged to `noise.mic.log`).
+
+The live readings describe a place: once the base is `noise.forget_after_m` (1.5 m) from where they were heard they are
+forgotten, so with `decides_zone: true` a new place is judged by its own noise. Test the map with
+`python -m robot scenarios run --scenario full_visit --llm script` (docs/testing.md, Sound map runs).

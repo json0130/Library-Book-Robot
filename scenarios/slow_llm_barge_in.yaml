@@ -1,0 +1,22 @@
+name: slow_llm_barge_in
+description: >-
+  The LLM is slow (4 s) to explain the book, and while the robot is still thinking the visitor changes their mind and
+  says they just want to return it. The robot must take the book back; the late explanation must not be read out
+  over the return.
+zones: [quiet, common]
+llm:
+  - {for: explain, reply: "This one is a slow-burning story told in letters, and everyone remembers its ending.", delay_s: 4}
+steps:
+  - engage
+  - place_book: random
+  - say: ["what's this book about?", "tell me about it"]
+  - say:
+      text: ["actually, I just want to return it", "never mind, I'd like to return it", "forget it, just return it"]
+      interrupt: 0.5
+  - dropped
+  - say: ["that's all, thanks", "I'm done"]
+  - wait: {until_state: IDLE, timeout: 150}
+expect:
+  - {state_path: [ENGAGED.SCAN, ENGAGED.STORE, ENGAGED.FAREWELL]}
+  - {final_storage: 0, note: "the book was taken back and put away"}
+  - {forbid_phrases: ["told in letters"], with_llm: [script], note: "the stale explanation is dropped once the visitor moved on"}

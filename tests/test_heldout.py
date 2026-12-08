@@ -38,7 +38,8 @@ class LoadTest(Base):
     def test_say_steps_are_numbered_in_file_order_through_branches(self):
         counts = {name: len(say_steps(s.steps)) for name, s in self.scenarios.items()}
         self.assertEqual(counts, {"ask_about_book": 6, "find_section": 10, "recommend": 4, "return_book": 5,
-                                  "returning_interrupted": 3})
+                                  "returning_interrupted": 3, "full_visit": 5, "leaves_while_thinking": 1, "llm_down": 4,
+                                  "llm_flaky": 4, "misheard_repair": 3, "slow_llm_barge_in": 3, "small_talk": 5})
 
     def test_a_filled_file_loads(self):
         path = write(self.dir, {"recommend": all_steps(self.scenarios, "recommend", "anything like"), "find_section": None})
@@ -61,7 +62,7 @@ class LoadTest(Base):
 
     def test_the_template_is_not_loaded_as_a_scenario(self):
         self.assertNotIn("heldout_template", self.scenarios)
-        self.assertEqual(len(self.scenarios), 5)
+        self.assertEqual(len(self.scenarios), 12)
 
     def test_problems_are_all_named(self):
         cases = {

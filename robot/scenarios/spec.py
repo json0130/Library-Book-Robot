@@ -18,6 +18,11 @@
       - {state_path: [ENGAGED.SCAN, ENGAGED.STORE, ENGAGED.FAREWELL]}
       - {views: [book_card]}
 
+`interrupt: S` on a step (`{say: {text: [...], interrupt: 0.5}}`, `{leave: {interrupt: 1}}`, `{place_book: {isbn: random,
+interrupt: 0}}`) does it S robot-seconds after the previous step instead of waiting for the robot to finish (barge-in:
+while it is still talking or waiting for the LLM). `llm:` holds the replies for `--llm script` (scenarios/script_llm.py);
+`setup: {sound_map: FILE}` runs on the fake base with the robot's zone following that sound map (docs/testing.md).
+
 `say` steps take a list of paraphrases; `{title}` and `{author}` are filled in from the last book placed. A `say` with
 `answerable: true` is a question the catalogue can answer; `unanswerable: true` one it cannot (the robot must not make
 something up).
@@ -39,7 +44,9 @@ ZONES = ("quiet", "common")
 SIMPLE_STEPS = ("engage", "busy", "leave", "dropped", "start_returning")
 STEP_KINDS = SIMPLE_STEPS + ("place_book", "say", "tap", "wait", "one_of", "maybe")
 EXPECT_KINDS = ("state_path", "views", "forbid_phrases", "require_phrases_any", "events", "no_events", "view_field",
-                "chime", "resume_same_shelf", "silent_farewell", "book_list_valid")
+                "chime", "resume_same_shelf", "silent_farewell", "book_list_valid",
+                "zone_path", "voice_follows_zone", "llm_used", "llm_fallback", "final_storage", "max_sentence_chars")
+LLM_METHODS = ("explain", "recommend", "answer", "chat")
 
 
 class ScenarioError(ValueError):
@@ -54,6 +61,7 @@ class Scenario:
     steps: list
     expect: list = field(default_factory=list)
     setup: dict = field(default_factory=dict)
+    llm: list = field(default_factory=list)          # replies for --llm script (script_llm.py)
     path: str = ""
     heldout: str = ""                  # set by scenarios/heldout.py: the phrasings file this copy of the scenario was given
 
@@ -74,7 +82,7 @@ def parse_scenario(data: Any, source: str = "scenario", path: str = "") -> Scena
     problems: list = []
     if not isinstance(data, dict):
         raise ScenarioError(f"{source}: a scenario is a mapping with name, steps and expect")
-    unknown = sorted(set(data) - {"name", "description", "zones", "setup", "steps", "expect"})
+    unknown = sorted(set(data) - {"name", "description", "zones", "setup", "steps", "expect", "llm"})
     if unknown:
         problems.append(f"unknown key(s): {', '.join(unknown)}")
     name = data.get("name")
@@ -85,9 +93,17 @@ def parse_scenario(data: Any, source: str = "scenario", path: str = "") -> Scena
         problems.append(f"`zones` must be a list of {', '.join(ZONES)}")
         zones = list(ZONES)
     setup = data.get("setup") or {}
-    if not isinstance(setup, dict) or set(setup) - {"stored"} or not isinstance(setup.get("stored", 0), int):
-        problems.append("`setup` may only hold `stored: <number of books>`")
+    if not isinstance(setup, dict) or set(setup) - {"stored", "sound_map"} or not isinstance(setup.get("stored", 0), int):
+        problems.append("`setup` may only hold `stored: <number of books>` and `sound_map: <noise_grid.json file>`")
         setup = {}
+    elif "sound_map" in setup:
+        from robot.services.sound_map import SoundMap
+        where = Path(setup["sound_map"]) if Path(str(setup["sound_map"])).is_absolute() else ROOT / str(setup["sound_map"])
+        if SoundMap.load(where) is None:
+            problems.append(f"setup.sound_map: {setup['sound_map']} is missing or has no listening points")
+    from robot.scenarios.script_llm import check_rules
+    llm = data.get("llm") or []
+    check_rules(llm, "llm", problems)
     steps = data.get("steps")
     if not isinstance(steps, list) or not steps:
         problems.append("`steps` must be a non-empty list")
@@ -102,7 +118,7 @@ def parse_scenario(data: Any, source: str = "scenario", path: str = "") -> Scena
         _check_expect(item, f"expect {i}", problems)
     if problems:
         raise ScenarioError(f"{source}: " + "; ".join(problems))
-    return Scenario(name, str(data.get("description") or ""), tuple(zones), steps, expect, setup, path)
+    return Scenario(name, str(data.get("description") or ""), tuple(zones), steps, expect, setup, llm if isinstance(llm, list) else [], path)
 
 
 def _texts(value) -> bool:
@@ -119,13 +135,21 @@ def _check_step(step: Any, where: str, problems: list) -> None:
         problems.append(f"{where}: a step is a name or a one-key mapping, got {step!r}")
         return
     ((kind, value),) = step.items()
+    if isinstance(value, dict) and "interrupt" in value:
+        if kind in ("one_of", "maybe", "wait", "tap"):
+            problems.append(f"{where}: interrupt works on engage, busy, leave, dropped, place_book and say steps")
+        elif not isinstance(value["interrupt"], (int, float)) or isinstance(value["interrupt"], bool) or value["interrupt"] < 0:
+            problems.append(f"{where}: interrupt is the robot-seconds after the previous step (0 or more)")
+        value = {k: v for k, v in value.items() if k != "interrupt"} or None
+        if kind == "place_book" and value is None:
+            value = {"isbn": "random"}
     if kind not in STEP_KINDS:
         problems.append(f"{where}: unknown step {kind!r}; use one of {', '.join(STEP_KINDS)}")
     elif kind in SIMPLE_STEPS:
         if value not in (None, True):
             problems.append(f"{where}: {kind} takes no value")
     elif kind == "place_book":
-        isbn = value.get("isbn") if isinstance(value, dict) else value
+        isbn = value.get("isbn", "random") if isinstance(value, dict) else value
         if not (isbn in ("random", "unknown") or re.fullmatch(r"\d{10}|\d{13}", str(isbn))):
             problems.append(f"{where}: place_book needs random, unknown or an ISBN, got {isbn!r}")
     elif kind == "say":
@@ -174,7 +198,7 @@ def _check_expect(item: Any, where: str, problems: list) -> None:
         problems.append(f"{where}: must be a mapping")
         return
     kinds = [k for k in item if k in EXPECT_KINDS]
-    extras = set(item) - set(EXPECT_KINDS) - {"when", "unless", "zones", "note"}
+    extras = set(item) - set(EXPECT_KINDS) - {"when", "unless", "zones", "note", "with_llm"}
     if len(kinds) != 1:
         problems.append(f"{where}: needs exactly one of {', '.join(EXPECT_KINDS)}")
         return
@@ -184,6 +208,17 @@ def _check_expect(item: Any, where: str, problems: list) -> None:
     if kind in ("state_path", "views", "forbid_phrases", "require_phrases_any", "events", "no_events"):
         if not _texts(value) or isinstance(value, str):
             problems.append(f"{where}: {kind} needs a list of names")
+    elif kind == "zone_path":
+        if not isinstance(value, list) or not value or any(z not in ZONES for z in value):
+            problems.append(f"{where}: zone_path is a list of {', '.join(ZONES)} (the zones in force, in order)")
+    elif kind in ("llm_used", "llm_fallback"):
+        if not isinstance(value, list) or not value or any(m not in LLM_METHODS for m in value):
+            problems.append(f"{where}: {kind} is a list of {', '.join(LLM_METHODS)}")
+    elif kind in ("final_storage", "max_sentence_chars"):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            problems.append(f"{where}: {kind} is a whole number")
+    elif kind == "voice_follows_zone" and not isinstance(value, bool):
+        problems.append(f"{where}: voice_follows_zone is true or false")
     elif kind == "view_field":
         if not isinstance(value, dict) or set(value) != {"view", "field", "matches"}:
             problems.append(f"{where}: view_field needs view, field and matches")
@@ -197,6 +232,8 @@ def _check_expect(item: Any, where: str, problems: list) -> None:
     for key in ("when", "unless"):
         if key in item and not isinstance(item[key], str):
             problems.append(f"{where}: {key} is a tag name")
+    if "with_llm" in item and (not isinstance(item["with_llm"], list) or any(m not in ("script", "mock", "real", "none") for m in item["with_llm"])):
+        problems.append(f"{where}: with_llm is a list of script, mock, real (the LLM modes the expectation holds in)")
     if "zones" in item and (not isinstance(item["zones"], list) or any(z not in ZONES for z in item["zones"])):
         problems.append(f"{where}: zones is a list of {', '.join(ZONES)}")
 

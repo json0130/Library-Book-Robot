@@ -89,6 +89,12 @@ CHOICE_WORDS = {                    # what the visitor may say for each choice (
                   "other books", "more books", "read next", "what else"),
     "explain": ("explain", "about", "tell me", "summary", "describe", "synopsis", "plot", "storyline"),
 }
+SMALL_TALK_TELL = re.compile(r"\btell (?:me|us) (?:a |an |another |some |any )?(?:jokes?|riddles?|(?:fun )?facts?|secrets?|"
+                             r"stor(?:y|ies) about you|something (?:funny|interesting|about yourself)|about yourself)\b")
+OUTSIDE_WORLD = re.compile(r"\b(weather|raining|rainy|rain|snowing|snow|sunny|forecast|temperature outside|"
+                           r"cold outside|hot outside|the news|in the news)\b")
+OUTSIDE_NOW = re.compile(r"\b(outside|today|tomorrow|tonight|right now|at the moment|this (?:morning|afternoon|evening))\b")
+NO_WINDOW = "I can't see outside from in here, so I don't know the weather or the news. Your phone will know!"
 GUIDE_WORDS = ("guide me", "guide us", "take me to it", "take me there", "take us there", "lead me", "lead us",
                "walk me", "show me the way", "follow you")
 WHERE_PATTERNS = (                  # (regex, True if the visitor also asks to be taken there); the title is `q`
@@ -154,6 +160,8 @@ THANKS_SPOKEN = "You're welcome. Enjoy your reading!"
 def choice_from(text: str):
     """"return", "recommend" or "explain" if the visitor's words ask for one, else None."""
     text = text.lower()
+    if SMALL_TALK_TELL.search(text):                    # "tell me a joke" is small talk, not "tell me about <a book>"
+        return None
     return next((c for c, words in CHOICE_WORDS.items() if any(w in text for w in words)), None)
 
 
@@ -545,6 +553,9 @@ class Dialogue:
         self.places = PlaceResolver(finder, plan)
         self.router = IntentRouter(finder, plan, (settings.intents if settings else None))
         self._thinking = 0                  # nested "waiting for the LLM" sections
+        self._moved_on: Optional[asyncio.Event] = None   # set while it waits for the LLM if the visitor moves on
+        self.superseded = False             # ...and then: the rest of that action says nothing (the next event clears it)
+        self.lost_while_thinking = False    # the camera lost the visitor during the wait: show, do not say, until seen again
         self.thinking_text = "Let me check."
         self.last_choices: list = []        # the ids of the last list or options shown ("the second one")
         self.assistant = assistant          # services.book_llm.BookAssistant, or None for catalogue text only
@@ -586,6 +597,37 @@ class Dialogue:
         self.transitions: list[tuple[str, str, str]] = []    # (from path, event, to path), for tests and debugging
         self.fsm = Machine(SPEC, self, clock=lambda: self.clock(), on_transition=self._on_transition,
                            on_entered=self._on_entered)
+        self.fsm.before_event = self._next_event
+
+    def _next_event(self, event) -> None:
+        """The machine takes up its next event: the action whose LLM answer was dropped has finished, so speak again."""
+        self.superseded = False
+
+    def moved_on(self, why: str) -> None:
+        """The visitor did something new while the robot waits for the LLM (it is queued until the action ends): stop
+        waiting, drop the answer and anything else that action would say, and let the new event be handled at once."""
+        if self._moved_on is not None and not self._moved_on.is_set():
+            self._moved_on.set()
+            self.superseded = True
+            log.info("[dialogue] %s while waiting for the LLM: its answer is dropped", why)
+
+    async def from_llm(self, awaitable):
+        """The LLM's answer, or None if the visitor moved on before it came (moved_on). The request itself is not
+        stopped (the server finishes it); its answer is thrown away. Outside thinking() it is a plain await."""
+        flag = self._moved_on
+        task = asyncio.ensure_future(awaitable)
+        if flag is None:
+            return await task
+        stop = asyncio.ensure_future(flag.wait())
+        try:
+            await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop.cancel()
+        if task.done() and not flag.is_set():
+            return task.result()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)  # its own cancellation is a result here, not raised
+        return None
 
     def _ring_slots(self) -> int:
         configured = self.settings.storage.get("slots")
@@ -664,6 +706,7 @@ class Dialogue:
         if self.leave_pending and not self.present and self.fsm.is_in("ENGAGED") and not self.recently_active(
                 Event("PersonLeft", source="sensor")):
             self.leave_pending = False                     # quiet for leave_grace_s and still no face: they did go
+            self.moved_on("the visitor left")
             await self.fsm.dispatch("PersonLeft", None, "sensor")
         await self.maybe_resume_navigation()
         return await self.fsm.tick()
@@ -691,12 +734,32 @@ class Dialogue:
     async def _feed(self, name: str, payload, source: str) -> None:
         await self.start()
         if name == "PersonEngaged":
-            self.present, self.leave_pending = True, False
+            self.present, self.leave_pending, self.lost_while_thinking = True, False, False
         elif name == "PersonLeft":
             self.present = False
+            if self._moved_on is not None and self.fsm.is_in("ENGAGED"):
+                if self.recently_active(Event(name, source=source)):   # maybe only looking down at the pad
+                    self.lost_while_thinking = True
+                    log.info("[dialogue] the camera lost the visitor while waiting for the LLM: the answer goes on the "
+                             "screen, not out loud, until they are seen again")
+                else:
+                    self.moved_on("the visitor left")
         elif name == "BookPlaced":
             self.active()
+            self.lost_while_thinking = False
+            self.moved_on("a book was placed")
         await self.fsm.dispatch(name, payload, source)
+
+    @property
+    def assistant(self):
+        return self._assistant
+
+    @assistant.setter
+    def assistant(self, value) -> None:
+        """The LLM helper (services.book_llm.BookAssistant) gets the catalogue to retrieve from and check against."""
+        self._assistant = value
+        if value is not None and getattr(value, "catalog", False) is None and self.finder is not None:
+            value.catalog = self.finder.catalog
 
     @property
     def awaiting_guide(self) -> bool:
@@ -716,7 +779,9 @@ class Dialogue:
         """A button on the screen, or the operator picking for the visitor."""
         await self.start()
         self.active()
+        self.lost_while_thinking = False
         choice = event.choice.strip()
+        self.moved_on(f"the visitor chose {choice!r}")
         self.session.expect = None
         if self.leaf in ("OFFER", "ANYTHING_ELSE", "AWAIT_BOOK", "ANSWER") or choice == "done":
             self.awaiting_guide = False
@@ -752,6 +817,7 @@ class Dialogue:
     async def on_utterance(self, event: UserUtterance) -> None:
         await self.start()
         self.active()
+        self.lost_while_thinking = False                 # they are talking to it: not gone
         await self.handle_text(event.text.strip(), event.source)
 
     async def handle_text(self, text: str, source: str, hear: bool = True) -> None:
@@ -778,6 +844,8 @@ class Dialogue:
                 info = self.classify(low, text, was_awaiting)         # then the older rules
         if info is not None:
             self.session.misses = 0
+            if hear:
+                self.moved_on(f"the visitor asked for something else ({info.name or 'a question'})")
             await self.fsm.dispatch("Choice", info, source)
             return
         if self.leaf in REPAIR_STATES and not is_question(low):       # not understood, and not a question to answer
@@ -785,6 +853,8 @@ class Dialogue:
             if self.session.misses >= int(self.settings.intents.get("repair_after", 2)):
                 await self.repair()
                 return
+        if hear and is_question(low):                   # a new question; "ok" or "hmm" while it thinks is not moving on
+            self.moved_on("the visitor asked a new question")
         await self.fsm.dispatch("Utterance", ChoiceInfo("", text=text), source)
 
     async def repair(self) -> None:
@@ -816,6 +886,7 @@ class Dialogue:
         first = self._thinking == 1
         ack = None
         if first:
+            self._moved_on = asyncio.Event()
             if self.publish is not None:
                 await self.publish(ThinkingStarted())
                 await self.publish(ExpressionRequested("thinking", 120.0))
@@ -826,6 +897,8 @@ class Dialogue:
         finally:
             self.fsm.resume_timeouts()
             self._thinking -= 1
+            if first:
+                self._moved_on = None
             if ack is not None:
                 ack.cancel()
             if first and self.publish is not None:
@@ -834,7 +907,7 @@ class Dialogue:
 
     async def _acknowledge(self) -> None:
         await asyncio.sleep(float(self.settings.intents.get("thinking_ack_s", 1.5)))
-        if self.style_speaks():
+        if self.style_speaks() and not self.superseded and not self.lost_while_thinking:
             await asyncio.get_running_loop().run_in_executor(None, self.out.deliver, self.thinking_text, self.get_style())
 
     def asked_for_stored(self, low: str):
@@ -1464,6 +1537,7 @@ class Dialogue:
         self.interrupted_returning = False
         self.greeted = False
         self.leave_pending, self.last_activity = False, None
+        self.lost_while_thinking = False
         if self.assistant is not None:
             self.assistant.reset()
         self.out.lights.spotlight(False)
@@ -1871,7 +1945,17 @@ class Dialogue:
 
     # ---- saying things ----
     async def say(self, text: str, tag: Optional[str] = None) -> None:
-        """Deliver a message in the current style and announce it for the face."""
+        """Deliver a message in the current style and announce it for the face. Nothing at all once the visitor has moved
+        on from the action that is saying it (moved_on); only on the screen while the camera has lost them since they
+        asked (lost_while_thinking: they may be looking down at the pad, or gone)."""
+        if self.superseded:
+            log.info("[dialogue] not said, the visitor has moved on: %s", text[:80])
+            return
+        if self.lost_while_thinking:
+            log.info("[dialogue] shown, not said (the camera lost the visitor): %s", text[:80])
+            self.show(text)
+            await self.screen_now()
+            return
         self.show(text)
         self.last_said = text
         await self.screen_now()                          # the screen follows the words, not the end of them
@@ -1891,6 +1975,8 @@ class Dialogue:
     async def speak_or_show(self, text: str, tag: Optional[str] = None) -> None:
         """Say it where the style speaks; where it does not, look at the person, pulse the light and show it on the
         screen, without a word and without a printed slip."""
+        if self.superseded:
+            return
         if self.style_speaks():
             await self.say(text, tag)
             return
@@ -2026,13 +2112,16 @@ class Dialogue:
         if self.asks_permission(low):                  # "can I ask you some questions?": yes, and what they can ask
             await self.say(HOW_TO_ASK, "happy")
             return
+        if OUTSIDE_WORLD.search(low):                  # it cannot know; a small model would guess ("Yes, it's raining")
+            await self.say(NO_WINDOW, "neutral")
+            return
         if is_greeting(low):
             intro = "" if self.greeted else f"I'm {NAME}. "
             await self.say(f"Hi! {intro}Place a book on the pad and I'll help with it.", "happy")
             return
         if self.assistant is not None:
             async with self.thinking():
-                answer = await self.assistant.chat(text)
+                answer = await self.from_llm(self.assistant.chat(text))
         else:
             answer = None
         answer = answer or self.identity_fact(low)
@@ -2069,6 +2158,10 @@ class Dialogue:
             return
         if self.asks_permission(low):
             await self.say(HOW_TO_ASK, "happy")
+            self.session.last_action = "answer"
+            return
+        if OUTSIDE_WORLD.search(low) and OUTSIDE_NOW.search(low):   # "does it rain a lot in Dune?" is about the book
+            await self.say(NO_WINDOW, "neutral")
             self.session.last_action = "answer"
             return
         if (stored := self.asked_for_stored(low)) is not None:       # "do you have I Robot with you?", "can I borrow it?"
@@ -2340,7 +2433,7 @@ class Dialogue:
         if record is None or self.assistant is None:
             return None
         async with self.thinking():
-            return await self.assistant.answer(record, question)
+            return await self.from_llm(self.assistant.answer(record, question))
 
     def catalogue_fact(self, text: str) -> Optional[str]:
         """Who wrote it / what genre, straight from the catalogue, for when the LLM can't answer."""
@@ -2366,7 +2459,7 @@ class Dialogue:
             await self.publish(BookFocused(record.isbn13, "explain"))
         if record is not None and self.assistant is not None:
             async with self.thinking():
-                spoken = await self.assistant.explain(record)
+                spoken = await self.from_llm(self.assistant.explain(record))
             if spoken:
                 await self.say(spoken, "happy")
                 self.session.last_action = "explain"
@@ -2399,7 +2492,7 @@ class Dialogue:
         await self.publish_recommendations(picks, source_isbn=book.isbn)
         if self.assistant is not None:
             async with self.thinking():
-                spoken = await self.assistant.recommend(self.finder.catalog.lookup(book.isbn), picks)
+                spoken = await self.from_llm(self.assistant.recommend(self.finder.catalog.lookup(book.isbn), picks))
             if spoken:
                 best = self.first_mentioned(spoken, picks)
                 self.guide_target = self.target_for(best.book.isbn13, best.book.title)

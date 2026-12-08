@@ -1,0 +1,38 @@
+name: full_visit
+description: >-
+  The whole demo. The robot waits at its station in the loud foyer. A visitor places The Great Gatsby, asks what it is
+  about (the LLM explains) and who wrote it, says they want to return it, drops it in, asks where the toilets are and
+  says goodbye. The robot then takes the book back to shelf 1-FIC-A in the quiet Fiction stacks, following the sound map:
+  its zone goes common (foyer) > quiet (the stacks) > common (back at the station), and it speaks in the voice of the
+  zone it is in. Run with --llm script for the scripted replies, or --llm real for the AI server's.
+zones: [common]
+setup:
+  sound_map: scenarios/sound/demo_floor1.json
+llm:
+  - {for: explain, reply: "The Great Gatsby is F. Scott Fitzgerald's novel of Jay Gatsby's lavish parties and his longing for Daisy Buchanan, set in the Jazz Age. It's a short, sharp classic about wealth and the American dream.", delay_s: 0.6}
+  - {for: answer, match: "who wrote|author", reply: "It was written by F. Scott Fitzgerald.", delay_s: 0.3}
+steps:
+  - wait: 30                                           # standing at the station: the foyer's noise settles the zone
+  - engage
+  - place_book: "9780743273565"                        # The Great Gatsby, shelf 1-FIC-A in the Fiction stacks
+  - say: ["tell me about it", "what is this book about?", "can you explain {title}?"]
+  - say:
+      text: ["who wrote it?", "who is the author?"]
+      answerable: true
+  - say: ["I'd like to return it", "I want to return this book", "can I return it?"]
+  - dropped
+  - say: ["where are the toilets?", "where is the bathroom?"]
+  - say: ["that's all, thanks", "I'm done", "no thanks, that's everything"]
+  - wait: {until_state: AT_SHELF, timeout: 150}        # the trip to the shelf
+  - wait: 30                                           # it stands in the quiet stacks while the book is unloaded
+  - wait: {until_state: IDLE, timeout: 200}            # home again
+  - wait: 30                                           # back in the foyer
+expect:
+  - {state_path: [ENGAGED.SCAN, ENGAGED.STORE, ENGAGED.FAREWELL, RETURNING.NAVIGATING, RETURNING.AT_SHELF, IDLE]}
+  - {llm_used: [explain], note: "the LLM explanation was spoken, not the catalogue text"}
+  - {views: [book_card, directions]}
+  - {events: [NavigationRequested]}
+  - {final_storage: 0, note: the book was put back}
+  - {zone_path: [common, quiet, common], note: the zone followed the sound map there and back}
+  - {voice_follows_zone: true}
+  - {forbid_phrases: ["guide you", "follow me"], note: no guide offer after a return}
